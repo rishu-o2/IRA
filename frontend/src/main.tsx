@@ -143,6 +143,7 @@ function App() {
   const [brainStatus, setBrainStatus] = useState("offline");
   const pushToTalkActiveRef = useRef(false);
   const [lastHeard, setLastHeard] = useState("");
+  const [assistantReply, setAssistantReply] = useState("");
   const [typedCommand, setTypedCommand] = useState("");
   const [isFaceScanning, setIsFaceScanning] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -737,6 +738,10 @@ function App() {
       setStatus("EXECUTING COMMAND");
       setVoiceStatus("PROCESSING");
       const response = await sendCommandToBackend(normalizedCommand);
+      setAssistantReply(response.text);
+      if (response.text.includes("IRA_TOKEN is wrong")) {
+        setVoiceStatus("CHECK IRA_TOKEN");
+      }
       await speak(response.text);
       if (response.action_token) {
         const execution = await sendJsonToBackend<{ action_token: string }, { results?: string[] }>(
@@ -1039,6 +1044,7 @@ function App() {
           <span className="face-status">{faceStatus}</span>
           <span className="face-status">{gestureStatus}</span>
           {lastHeard ? <span className="voice-transcript">{lastHeard}</span> : null}
+          {assistantReply ? <span className="voice-transcript">{assistantReply}</span> : null}
         </div>
       </section>
       <form className="command-bar" onSubmit={submitTypedCommand}>
