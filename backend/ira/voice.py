@@ -5,6 +5,7 @@ import io
 import time
 import wave
 import logging
+import sys
 import speech_recognition as sr
 import os
 
@@ -228,18 +229,6 @@ def record_via_sounddevice(duration: float = 10.0, sample_rate: int = 16000) -> 
         audio_bytes = recording.tobytes()
         logger.debug(f"VAD recorded shape: {recording.shape}, dtype: {recording.dtype}, bytes: {len(audio_bytes)}")
 
-        # Save to WAV for debugging purposes
-        try:
-            wav_path = os.path.join(os.getcwd(), "last_recording.wav")
-            with wave.open(wav_path, "wb") as wf:
-                wf.setnchannels(1)
-                wf.setsampwidth(2)   # 16-bit = 2 bytes
-                wf.setframerate(sample_rate)
-                wf.writeframes(audio_bytes)
-            logger.info(f"Saved VAD audio to {wav_path}")
-        except Exception as e:
-            logger.warning(f"Failed to save WAV file: {e}")
-
         return sr.AudioData(audio_bytes, sample_rate, 2)
 
     except Exception as e:
@@ -343,7 +332,6 @@ def listen_for_command(timeout: float = 6.0, phrase_time_limit: float = 10.0) ->
         )
         transcript = " ".join([segment.text for segment in segments])
         trans_end = time.perf_counter()
-        print(f"[WHISPER] Transcript: {transcript}")
         print(f"[PERF] Whisper transcription: {(trans_end - trans_start) * 1000:.2f} ms")
         print("[VOICE] Returning transcript")
         print(f"[PERF] Total voice pipeline: {(time.perf_counter() - total_start) * 1000:.2f} ms")
@@ -368,7 +356,7 @@ def listen_for_command(timeout: float = 6.0, phrase_time_limit: float = 10.0) ->
 
 class VoiceAssistant:
     def __init__(self) -> None:
-        self.speech_enabled = True  # Enable speech by default; we'll handle missing deps gracefully
+        self.speech_enabled = sys.modules.get("speech_recognition") is not None
         self.tts_enabled = False
         
         # Attempt to import optional sounddevice and numpy for advanced features

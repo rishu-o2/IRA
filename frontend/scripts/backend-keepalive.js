@@ -3,7 +3,7 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 
-const BACKEND_URL = "http://127.0.0.1:8765/health";
+const BACKEND_URL = "http://127.0.0.1:8766/health";
 const CHECK_INTERVAL_MS = 2500;
 const RESTART_DELAY_MS = 1200;
 
@@ -55,7 +55,7 @@ async function startBackend() {
   const backendDir = path.resolve(__dirname, "..", "..", "backend");
   const args = python === "py" ? ["-3", "-m", "ira.server"] : ["-m", "ira.server"];
 
-  console.log("[IRA] Starting backend on port 8765...");
+  console.log("[IRA] Starting backend on port 8766...");
   backendProcess = spawn(python, args, {
     cwd: backendDir,
     stdio: "ignore",

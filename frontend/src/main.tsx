@@ -60,6 +60,7 @@ declare global {
       platform: string;
       nativeSpeechSupported: () => Promise<boolean>;
       onSpeechEvent: (callback: (event: DesktopSpeechEvent) => void) => () => void;
+      onPushToTalk: (callback: () => void) => () => void;
       showWindow: () => Promise<void>;
     };
     SpeechRecognition?: SpeechRecognitionConstructor;
@@ -129,16 +130,18 @@ function getBackendURL(): string {
   const host = window.location.hostname;
  
   if (host && host !== "localhost") {
-    return `http://${host}:8765`;
+    return `http://${host}:8766`;
   }
  
-  return "http://127.0.0.1:8765";
+  return "http://127.0.0.1:8766";
 }
  
 function App() {
   const [status, setStatus] = useState("IRA ONLINE");
   const [faceStatus, setFaceStatusState] = useState("FACE ID STARTING");
   const [voiceStatus, setVoiceStatus] = useState("VOICE STARTING");
+  const [brainStatus, setBrainStatus] = useState("offline");
+  const pushToTalkActiveRef = useRef(false);
   const [lastHeard, setLastHeard] = useState("");
   const [typedCommand, setTypedCommand] = useState("");
   const [isFaceScanning, setIsFaceScanning] = useState(false);
@@ -184,6 +187,21 @@ function App() {
  
   useEffect(() => {
     shouldListenRef.current = true;
+
+    const stopPushToTalk = window.iraDesktop?.onPushToTalk?.(() => { void listenForPushToTalk(); });
+    const refreshBrainStatus = async () => {
+      try {
+        const response = await fetch(`${backendURLRef.current}/status`);
+        if (response.ok) {
+          const data = await response.json();
+          setBrainStatus(data.brain || "offline");
+        }
+      } catch {
+        setBrainStatus("offline");
+      }
+    };
+    void refreshBrainStatus();
+    const brainStatusTimer = window.setInterval(refreshBrainStatus, 1000);
  
     const loadVoices = () => {
       setVoices(window.speechSynthesis.getVoices());
@@ -214,12 +232,10 @@ function App() {
           return;
         }
         if (Date.now() - lastSpokeTimeRef.current < 2000) {
-          console.log("[IRA] Ignoring native transcript during post-speech guard window:", event.text);
           return;
         }
         const confidence = typeof event.confidence === "number" ? event.confidence : 1.0;
         if (confidence < 0.55) {
-          console.log(`[IRA] Ignoring low-confidence transcript (${confidence}): ${event.text}`);
           return;
         }
 
@@ -238,6 +254,8 @@ function App() {
       shouldListenRef.current = false;
       autoStartedRef.current = false;
       stopNativeSpeechEvents?.();
+      stopPushToTalk?.();
+      window.clearInterval(brainStatusTimer);
       window.speechSynthesis.removeEventListener("voiceschanged", loadVoices);
       window.speechSynthesis.cancel();
       micStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -283,8 +301,35 @@ function App() {
     };
     fetchInitialVirtualWorld();
  
-    startVoiceSystem();
+    setVoiceStatus("PUSH TO TALK · CTRL+SHIFT+SPACE");
   }, []);
+
+  async function listenForPushToTalk() {
+    if (pushToTalkActiveRef.current || isSpeakingRef.current) return;
+    pushToTalkActiveRef.current = true;
+    setIsVoiceListening(true);
+    setVoiceStatus("LISTENING · SPEAK NOW");
+    setStatus("VOICE ONLINE");
+    try {
+      const response = await fetch(`${backendURLRef.current}/listen`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      const transcript = typeof data.text === "string" ? data.text.trim() : "";
+      if (!transcript) {
+        setVoiceStatus("NO SPEECH HEARD · TRY AGAIN");
+        return;
+      }
+      setLastHeard(transcript);
+      setVoiceStatus("PROCESSING");
+      await runAssistantCommand(transcript, true);
+    } catch (error) {
+      setVoiceStatus("VOICE INPUT UNAVAILABLE");
+      setStatus("CHECK MICROPHONE");
+    } finally {
+      pushToTalkActiveRef.current = false;
+      setIsVoiceListening(false);
+    }
+  }
  
   async function startBackendVoiceLoop() {
     if (backendVoiceLoopActiveRef.current) {
@@ -447,7 +492,8 @@ function App() {
     setIsFaceScanning(false);
   }
  
-  function speak(text: string) {
+  function speak(text: string): Promise<void> {
+    return new Promise((resolve) => {
     // Stop any active recognition and pending restart before speaking
     recognitionRef.current?.stop();
     recognitionRef.current = null;
@@ -466,6 +512,7 @@ function App() {
       if (shouldListenRef.current) {
         voiceRestartTimerRef.current = window.setTimeout(() => startVoiceRecognition(), 600);
       }
+      resolve();
       return;
     }
 
@@ -489,6 +536,7 @@ function App() {
         // Wait a moment after speaking before listening again
         voiceRestartTimerRef.current = window.setTimeout(() => startVoiceRecognition(), 600);
       }
+      resolve();
     };
     utterance.onerror = () => {
       isSpeakingRef.current = false;
@@ -498,9 +546,15 @@ function App() {
       if (shouldListenRef.current) {
         voiceRestartTimerRef.current = window.setTimeout(() => startVoiceRecognition(), 600);
       }
+      resolve();
     };
  
-    window.speechSynthesis.speak(utterance);
+    try {
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      resolve();
+    }
+    });
   }
  
   function startVoiceRecognition() {
@@ -658,29 +712,8 @@ function App() {
   }
  
   async function handleVoiceCommand(transcript: string) {
-    const wake = isWakePhrase(transcript);
-    if (wake) {
-      await window.iraDesktop?.showWindow();
-    }
- 
-    const command = cleanVoiceCommand(transcript);
-    
-    const IGNORED_NOISE_WORDS = new Set([
-      "a", "the", "oh", "um", "uh", "er", "i", "it", "so", "to", "of", "on", 
-      "at", "by", "an", "is", "am", "are", "was", "were", "be", "been", "being", 
-      "you", "your", "he", "she", "they", "we", "us", "yeah", "yes", "ok", "okay"
-    ]);
-
-    if (!command || IGNORED_NOISE_WORDS.has(command.toLowerCase())) {
-      if (wake) {
-        speak("Hello sir. I am awake and ready.");
-        return;
-      }
-      return;
-    }
- 
-    // Pass the already-cleaned command directly to avoid double-cleaning
-    await runAssistantCommand(command, true);
+    const command = transcript.trim();
+    if (command) await runAssistantCommand(command, true);
   }
  
   async function submitTypedCommand(event: React.FormEvent<HTMLFormElement>) {
@@ -693,52 +726,27 @@ function App() {
  
     setTypedCommand("");
     setLastHeard(command);
-    await runAssistantCommand(command);
+    await runAssistantCommand(command, true);
   }
  
   async function runAssistantCommand(command: string, alreadyCleaned = false) {
-    const normalizedCommand = alreadyCleaned ? command : cleanVoiceCommand(command);
-    const lowered = normalizedCommand.toLowerCase();
- 
-    if (lowered.includes("gesture mode") || lowered.includes("gesture control") || lowered.includes("hand gesture") || lowered.includes("hand gestures")) {
-      const disable = lowered.includes("stop") || lowered.includes("turn off") || lowered.includes("disable") || lowered.includes("off");
-      if (disable) {
-        setGestureMode(false);
-        setGestureStatus("GESTURE INACTIVE");
-        speak("Gesture mode disabled. I will stop moving with hand motion.");
-        return;
-      }
- 
-      setGestureMode(true);
-      setGestureStatus("GESTURE ACTIVE");
-      speak("Gesture mode enabled. Move your hand in front of the camera to guide me like Dr. Strange.");
-      return;
-    }
- 
-    if (!normalizedCommand || lowered === "ira") {
-      speak("Yes. I am here.");
-      return;
-    }
- 
-    if (lowered.includes("can you see me") || lowered.includes("do you see me") || lowered.includes("see me")) {
-      speak(faceVisibilityReply());
-      return;
-    }
+    const normalizedCommand = command.trim();
+    if (!normalizedCommand) return;
  
     try {
       setStatus("EXECUTING COMMAND");
       setVoiceStatus("PROCESSING");
       const response = await sendCommandToBackend(normalizedCommand);
-      speak(response);
+      await speak(response.text);
+      if (response.action_token) {
+        const execution = await sendJsonToBackend<{ action_token: string }, { results?: string[] }>(
+          "/execute", { action_token: response.action_token }, 45000
+        );
+        if (execution.results?.length) await speak(execution.results.join(" "));
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Backend not connected.";
-      if (message.includes("timed out")) {
-        speak("That took too long. Please try again.");
-      } else if (message.includes("failed") || message.includes("not connected")) {
-        speak("Backend is not running. Please start the backend server first.");
-      } else {
-        speak(`Sorry, something went wrong. ${message}`);
-      }
+      speak("IRA-OS is unavailable. I could not reach the assistant brain.");
     }
   }
  
@@ -803,8 +811,8 @@ function App() {
   async function sendCommandToBackend(command: string) {
     const payload = await sendJsonToBackend<
       { message: string },
-      { text?: string; virtual_world_state?: any; modifications?: any[] }
-    >("/command", { message: command });
+      { text?: string; action_token?: string; virtual_world_state?: any; modifications?: any[] }
+    >("/command", { message: command }, 35000);
 
     if (payload.virtual_world_state) {
       setVirtualWorldState(payload.virtual_world_state);
@@ -813,7 +821,7 @@ function App() {
       setModificationHistory((prev) => [...prev, ...payload.modifications!]);
     }
 
-    return payload.text ?? "Command completed.";
+    return { text: payload.text ?? "Command completed.", action_token: payload.action_token };
   }
  
   function captureFaceFrame() {
@@ -1027,6 +1035,7 @@ function App() {
         <div className="voice-core" aria-live="polite" aria-label="IRA status">
           <span className="voice-status">{status}</span>
           <span className="face-status">{voiceStatus}</span>
+          <span className="face-status">BRAIN {brainStatus.toUpperCase()}</span>
           <span className="face-status">{faceStatus}</span>
           <span className="face-status">{gestureStatus}</span>
           {lastHeard ? <span className="voice-transcript">{lastHeard}</span> : null}
@@ -1040,6 +1049,9 @@ function App() {
           onChange={(event) => setTypedCommand(event.target.value)}
         />
         <button type="submit">Send</button>
+        <button type="button" onClick={() => void listenForPushToTalk()} disabled={isVoiceListening}>
+          {isVoiceListening ? "Listening…" : "Push to talk"}
+        </button>
       </form>
 
       <button 
@@ -1130,4 +1142,3 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </React.StrictMode>
 );
- 

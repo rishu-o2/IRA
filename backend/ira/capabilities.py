@@ -1,0 +1,166 @@
+"""Allowlisted, schema-validated actions IRA-OS may request on this device."""
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+from . import actions
+
+logger = logging.getLogger(__name__)
+
+APP_ALIASES = {
+    "notepad": "notepad", "calculator": "calculator", "calc": "calculator",
+    "chrome": "chrome", "google chrome": "chrome", "browser": "chrome",
+    "edge": "edge", "microsoft edge": "edge", "spotify": "spotify",
+    "paint": "paint", "explorer": "explorer", "file explorer": "explorer",
+    "teams": "teams", "visual studio code": "visual studio code",
+    "vs code": "visual studio code", "vscode": "visual studio code",
+}
+
+
+@dataclass(frozen=True)
+class Capability:
+    handler: Callable[..., str]
+    schema: dict[str, type]
+    ranges: dict[str, tuple[int | float, int | float]] | None = None
+
+    def validate(self, args: Any) -> dict[str, Any]:
+        if not isinstance(args, dict) or set(args) != set(self.schema):
+            raise ValueError("Arguments do not match the capability schema")
+        for name, expected in self.schema.items():
+            value = args[name]
+            if expected is int:
+                valid = type(value) is int
+            elif expected is float:
+                valid = type(value) in (float, int)
+            else:
+                valid = isinstance(value, expected)
+            if not valid:
+                raise ValueError(f"{name} must be {expected.__name__}")
+            if isinstance(value, str) and (not value.strip() or len(value) > 2048):
+                raise ValueError(f"{name} must be a non-empty string of at most 2048 characters")
+            if self.ranges and name in self.ranges:
+                low, high = self.ranges[name]
+                if not low <= value <= high:
+                    raise ValueError(f"{name} must be between {low} and {high}")
+        return args
+
+
+def _open_app(name: str) -> str:
+    normalized = name.strip().casefold()
+    alias = APP_ALIASES.get(normalized)
+    if not alias:
+        raise ValueError("App is not in the known-apps allowlist")
+    try:
+        return actions.open_app(alias)
+    except actions.ActionError:
+        # This helper gets only a canonical value from APP_ALIASES, never brain input.
+        from .app_helpers import open_app_simple
+        return open_app_simple(alias)
+
+
+def _open_url(url: str) -> str:
+    parsed = urlparse(url if "://" in url else f"https://{url}")
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("Only valid HTTP or HTTPS URLs are allowed")
+    safe_url = parsed.geturl()
+    actions.webbrowser.open(safe_url)
+    return "Opened the requested website."
+
+
+def _set_volume(level: int) -> str:
+    if os.name != "nt":
+        raise actions.ActionError("Set volume is only supported on Windows.")
+    try:
+        from pycaw.pycaw import AudioUtilities  # type: ignore[import-not-found]
+        endpoint = AudioUtilities.GetSpeakers().EndpointVolume
+        endpoint.SetMasterVolumeLevelScalar(level / 100, None)
+    except Exception as exc:
+        raise actions.ActionError("I could not set the system volume.") from exc
+    return f"Volume set to {level}%."
+
+
+def _mute() -> str:
+    return actions.mute_system()
+
+
+def _lock_screen() -> str:
+    return actions.lock_screen()
+
+
+def _media_play_pause() -> str:
+    if os.name != "nt":
+        raise actions.ActionError("Media controls are only supported on Windows.")
+    user32 = actions.ctypes.windll.user32
+    user32.keybd_event(0xB3, 0, 1, 0)
+    user32.keybd_event(0xB3, 0, 1 | 2, 0)
+    return "Toggled media playback."
+
+
+def _list_running_apps() -> str:
+    try:
+        import psutil
+        names = sorted({p.info["name"] for p in psutil.process_iter(["name"]) if p.info.get("name")})
+        return "Running apps: " + (", ".join(names[:30]) if names else "none found")
+    except Exception as exc:
+        raise actions.ActionError("I could not list running apps.") from exc
+
+
+CAPABILITIES: dict[str, Capability] = {
+    "open_app": Capability(_open_app, {"app_name": str}),
+    "open_url": Capability(_open_url, {"url": str}),
+    "set_volume": Capability(_set_volume, {"level": int}, {"level": (0, 100)}),
+    "mute": Capability(_mute, {}),
+    "lock_screen": Capability(_lock_screen, {}),
+    "media_play_pause": Capability(_media_play_pause, {}),
+    "list_running_apps": Capability(_list_running_apps, {}),
+}
+
+# This local list remains authoritative if additional high-impact capabilities are added.
+SENSITIVE_CAPABILITIES = frozenset({"send_message", "send_email", "delete_file", "move_file", "purchase", "run_command"})
+
+
+def _requires_local_confirmation(name: str) -> bool:
+    lowered = name.casefold()
+    return lowered in SENSITIVE_CAPABILITIES or any(
+        term in lowered for term in ("send", "delete", "move", "purchase", "command", "shell", "execute")
+    )
+
+
+class ActionExecutor:
+    def __init__(self, device_id: str = "windows-laptop", confirm: Callable[[str], bool] | None = None) -> None:
+        self.device_id = device_id
+        self.confirm = confirm
+
+    def execute(self, actions_list: Any) -> list[str]:
+        if not isinstance(actions_list, list):
+            return []
+        results: list[str] = []
+        for action in actions_list[:20]:
+            try:
+                if not isinstance(action, dict):
+                    logger.warning("Ignoring malformed brain action")
+                    continue
+                target = action.get("device")
+                if target != self.device_id:
+                    logger.info("Ignoring action addressed to another device")
+                    continue
+                capability_name = action.get("capability")
+                capability = CAPABILITIES.get(capability_name) if isinstance(capability_name, str) else None
+                if capability is None:
+                    label = capability_name[:80] if isinstance(capability_name, str) else "invalid"
+                    results.append(f"Refused unknown capability: {label}.")
+                    continue
+                args = capability.validate(action.get("args", {}))
+                requires_confirmation = action.get("requires_confirmation") is True or _requires_local_confirmation(capability_name)
+                if requires_confirmation and (self.confirm is None or not self.confirm(capability_name)):
+                    results.append(f"Cancelled {capability_name}; confirmation was not given.")
+                    continue
+                results.append(str(capability.handler(**args)))
+            except Exception as exc:
+                logger.warning("Refused or failed brain action (%s)", action.get("capability") if isinstance(action, dict) else "invalid")
+                results.append(f"Action refused: {exc}")
+        return results

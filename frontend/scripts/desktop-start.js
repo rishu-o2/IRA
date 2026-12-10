@@ -3,7 +3,7 @@ const http = require("http");
 const path = require("path");
 
 const PORT = 5173;
-const BACKEND_PORT = 8765;
+const BACKEND_PORT = 8766;
 const HOST = "127.0.0.1";
 const DEV_URL = `http://${HOST}:${PORT}`;
 const BACKEND_URL = `http://${HOST}:${BACKEND_PORT}/health`;
@@ -75,7 +75,7 @@ function spawnElectron() {
   let backendProcess = null;
 
   if (!backendUp) {
-    console.log("Starting IRA backend on port 8765...");
+    console.log("Starting IRA backend on port 8766...");
     backendProcess = spawnBackend();
 
     const startTime = Date.now();
@@ -88,11 +88,11 @@ function spawnElectron() {
     }
 
     if (!(await checkServer(BACKEND_URL))) {
-      console.error("IRA backend did not start on port 8765.");
+      console.error("IRA backend did not start on port 8766.");
       process.exit(1);
     }
   } else {
-    console.log("Reusing existing IRA backend on port 8765.");
+    console.log("Reusing existing IRA backend on port 8766.");
   }
 
   const serverUp = await checkServer(DEV_URL);

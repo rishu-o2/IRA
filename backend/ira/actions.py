@@ -284,8 +284,8 @@ def set_brightness(level: int) -> str:
     try:
         # Use CIM/WMI WmiMonitorBrightnessMethods via powershell to set brightness
         # Wrap cmdlet parameters securely
-        cmd = f'Powershell -Command "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods).WmiSetBrightness(0, {level})"'
-        subprocess.run(cmd, shell=True, check=True)
+        command = f"(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods).WmiSetBrightness(0, {level})"
+        subprocess.run(["powershell.exe", "-NoProfile", "-Command", command], check=True)
     except Exception as exc:
         raise ActionError("I could not set screen brightness. Your monitor might not support this control.") from exc
     return f"Screen brightness set to {level}%."

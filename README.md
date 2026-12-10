@@ -1,127 +1,39 @@
-# IRA - Intelligent Responsive Assistant
+﻿# IRA - Intelligent Responsive Assistant
 
-IRA is a personal AI desktop assistant inspired by systems like J.A.R.V.I.S, FRIDAY, and Samantha. It talks with you, understands voice commands, controls your computer, remembers context, and is being built out into a full agentic assistant — with a phone companion planned down the line.
+IRA is the Windows device agent for IRA-OS. It captures push-to-talk speech, sends the transcript to the brain service, speaks the reply, and runs only validated actions returned for this device.
 
-## Status
+## What works
 
-Actively in development. Core architecture, memory, voice pipeline, and the skill framework are built and working. Currently building out agentic task planning and orchestration (Phase 8).
+- Push-to-talk with **Ctrl+Shift+Space** in Electron or the **Push to talk** button.
+- Local Faster-Whisper transcription.
+- Authenticated IRA-OS WebSocket connection with reconnect and HTTP fallback.
+- Allowlisted app and URL opening, volume set/mute, screen lock, media play/pause, and running-app listing.
+- Connected, reconnecting, and offline status in the UI.
+- Existing face detection and desktop UI.
 
-## What works today
+## Setup
 
-- **Natural language chat**, backed by the Gemini API
-- **Voice input**, powered by a locally-run Faster-Whisper model, with latency optimizations applied
-- **Skill framework** — commands are routed through a `Skill` interface rather than one giant command parser:
-  - `SystemSkill` — system-level commands (mute, volume, lock, etc.)
-  - `AppSkill` — open applications (Chrome, VS Code, Notepad, Calculator, Spotify, etc.) and known folders (Downloads, Documents, Desktop, Pictures, Videos, Music)
-  - `BrowserSkill` — website navigation and web search
-  - `MediaSkill` — media/volume control
-- **Memory system** — remembers context across a session (e.g. resolving "close it" / "refresh it" to the right target) and persists useful state
-- **Goal/task planner** — early multi-step task planning (`ira/goals/`, `ira/planner/`) for commands that need more than one action
-- **Fast local intent routing** — a lightweight router handles simple commands locally before falling back to the LLM, cutting unnecessary API calls
-- **React + Electron desktop app** — Electron is kept as a thin shell (window, system tray, IPC); all logic lives in the Python backend
-- **FastAPI backend server**, plus a standalone CLI for quick testing
+Install backend dependencies, then set the device token in the environment:
 
-## Run IRA
-
-### Backend server
-
-From the project root:
-
-```
-python -m backend.ira.server
-```
-
-The server listens on `http://127.0.0.1:8765`.
-
-### Backend CLI (for quick testing without the frontend)
-
-```
+```powershell
 cd backend
-python -m ira.cli
+python -m pip install -r requirements.txt
+$env:IRA_TOKEN = "your_device_token"
+$env:IRA_BRAIN_URL = "ws://127.0.0.1:8765/v1/device"
+$env:IRA_DEVICE_ID = "windows-laptop"
+python -m ira.server
 ```
 
-### Frontend desktop app
+`IRA_BRAIN_URL` and `IRA_DEVICE_ID` are optional and shown with their defaults. The token is read only from `IRA_TOKEN`; it is never included in a URL or logged. IRA-OS must be available on the configured URL. If the WebSocket cannot connect, IRA tries `POST /v1/chat` over HTTP. The device-agent HTTP server listens on port 8766 so it can run alongside IRA-OS on port 8765.
 
-```
+Install and start the Electron app in another terminal:
+
+```powershell
 cd frontend
 npm install
 npm run desktop
 ```
 
-For browser-only development: `npm run dev`, then open the local URL Vite prints. Keep the backend server running in another terminal for the frontend to execute real commands.
+## Safety
 
-### Gemini API setup
-
-Create a Gemini API key in Google AI Studio and add it to `backend/.env`:
-
-```
-GEMINI_API_KEY=your_google_ai_studio_api_key_here
-GEMINI_MODEL=gemini-3.1-flash-lite
-```
-
-## Architecture
-
-```
-IRA/
-├── backend/
-│   └── ira/
-│       ├── assistant.py       # core assistant / response handling
-│       ├── actions.py         # low-level OS action layer
-│       ├── server.py          # FastAPI server
-│       ├── cli.py             # command-line interface
-│       ├── voice.py           # voice input/output
-│       ├── face.py            # local vision / face detection
-│       ├── virtual_world.py
-│       ├── skills/            # Skill framework (system, app, browser, media)
-│       ├── goals/             # goal management
-│       ├── planner/           # task planning
-│       ├── memory/            # context + memory
-│       └── execution/         # task execution
-│
-├── frontend/
-│   ├── React + Vite
-│   ├── Electron (thin shell only — no business logic)
-│   └── src/
-│
-└── README.md
-```
-
-## Roadmap
-
-**Near-term**
-- Phase 8: intelligent orchestration / agentic multi-step planning across skills
-- Expand skill coverage (more apps, more automation)
-- Wake word ("Hey IRA") and always-listening mode
-
-**Longer-term**
-- Screen understanding (OCR, computer vision, context-aware assistance)
-- Persistent long-term memory (vector search via ChromaDB)
-- Mobile companion app — remote commands from phone to PC, notifications
-- Broader automation (Playwright/PyAutoGUI-driven browser and desktop tasks)
-
-Messaging integrations, payments, and full cross-device control are the eventual goal, but are treated as later-stage work once the core assistant is reliable — not part of the near-term roadmap.
-
-## Technologies
-
-- **Backend:** Python, FastAPI
-- **Frontend:** React, Electron
-- **AI:** Google AI Studio / Gemini API, local intent routing, Ollama (planned local LLM fallback)
-- **Voice:** Faster-Whisper (local STT)
-- **Vision:** OpenCV (local face detection), OCR (planned)
-- **Automation:** Playwright, PyAutoGUI, Pynput
-- **Memory/Data:** SQLite, ChromaDB (planned for long-term memory)
-
-## Safety rules
-
-IRA asks for confirmation before sensitive actions, including:
-
-- Sending messages or emails
-- Calling someone
-- Deleting or moving files
-- Accessing private accounts
-- Making purchases
-- Running system-level commands
-
-## Disclaimer
-
-IRA is intended strictly for ethical, educational, and productivity purposes. It is not designed for malicious activity, unauthorized access, surveillance, credential theft, or harmful automation.
+Brain responses are untrusted. The device reports the capabilities it can execute, validates each action's argument schema and ranges, ignores actions for other device IDs, and refuses unknown capabilities. Apps must match the local known-apps allowlist. Actions flagged for confirmation require an explicit spoken “yes”; no answer or any other response cancels the action. Audio is not persisted, and transcripts are not written to INFO logs.

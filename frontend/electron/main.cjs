@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session } = require("electron");
+const { app, BrowserWindow, ipcMain, session, globalShortcut } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -56,7 +56,7 @@ function setupPermissions() {
 
 function checkBackend() {
   return new Promise((resolve) => {
-    const request = http.get("http://127.0.0.1:8765/health", (response) => {
+    const request = http.get("http://127.0.0.1:8766/health", (response) => {
       response.resume();
       resolve(response.statusCode === 200);
     });
@@ -123,7 +123,7 @@ function installWindowsStartupShortcut() {
 
 async function startBackend() {
   if (await checkBackend()) {
-    console.log("[IRA] Reusing existing backend on port 8765.");
+    console.log("[IRA] Reusing existing backend on port 8766.");
     return true;
   }
 
@@ -159,7 +159,7 @@ async function startBackend() {
     await delay(500);
   }
 
-  console.warn("[IRA] Backend did not become ready on port 8765.");
+  console.warn("[IRA] Backend did not become ready on port 8766.");
   return false;
 }
 
@@ -287,6 +287,10 @@ app.whenReady().then(async () => {
     showMainWindow();
   });
   ipcMain.handle("ira:native-speech-supported", () => process.platform === "win32");
+  globalShortcut.register("CommandOrControl+Shift+Space", () => {
+    showMainWindow();
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("ira:push-to-talk");
+  });
   installWindowsStartupShortcut();
   app.setLoginItemSettings({
     openAtLogin: true,
@@ -313,6 +317,7 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", () => {
   app.isQuitting = true;
+  globalShortcut.unregisterAll();
 
   if (backendProcess) {
     backendProcess.kill();

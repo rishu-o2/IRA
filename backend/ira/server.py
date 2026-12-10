@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -8,20 +9,27 @@ from .assistant import IRAAssistant
 from .face import FaceRecognitionError, detect_faces
 
 HOST = "0.0.0.0"
-PORT = 8765
+PORT = int(os.getenv("IRA_AGENT_PORT", "8766"))
 
 
 import time
+import secrets
+import threading
 
 class IRARequestHandler(BaseHTTPRequestHandler):
     assistant = IRAAssistant()
+    pending_actions: dict[str, tuple[float, list[dict]]] = {}
+    pending_actions_lock = threading.Lock()
 
     def do_OPTIONS(self) -> None:
         self._send_empty(204)
 
     def do_GET(self) -> None:
+        if self.path == "/status":
+            self._send_json({"brain": self.assistant.brain_client.status})
+            return
         if self.path == "/health":
-            self._send_json({"ok": True, "name": "IRA", "features": ["command", "conversation", "face"]})
+            self._send_json({"ok": True, "name": "IRA", "features": ["command", "voice", "face", "brain"]})
             return
 
         if self.path == "/virtual_world":
@@ -56,6 +64,10 @@ class IRARequestHandler(BaseHTTPRequestHandler):
             print(f"[PERF] Total HTTP request: {(t_req_end - t_req_start) * 1000:.0f} ms")
             return
 
+        if self.path == "/execute":
+            self._handle_execute()
+            return
+
         self._send_json({"ok": False, "error": "Not found"}, status=404)
         t_req_end = time.perf_counter()
         print(f"[PERF] Total HTTP request: {(t_req_end - t_req_start) * 1000:.0f} ms")
@@ -69,15 +81,39 @@ class IRARequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "Invalid JSON"}, status=400)
             return
 
-        self._send_json(
-            {
+        action_token = None
+        if response.actions:
+            action_token = secrets.token_urlsafe(24)
+            now = time.monotonic()
+            with self.pending_actions_lock:
+                type(self).pending_actions = {key: value for key, value in type(self).pending_actions.items() if now - value[0] < 60}
+                type(self).pending_actions[action_token] = (now, response.actions)
+        self._send_json({
                 "ok": response.handled,
                 "text": response.text,
                 "handled": response.handled,
+                "action_token": action_token,
                 "virtual_world_state": self.assistant.virtual_world.get_status(),
                 "modifications": self.assistant.recent_modifications,
-            }
-        )
+            })
+
+    def _handle_execute(self) -> None:
+        try:
+            payload = self._read_json()
+            token = payload.get("action_token")
+        except (json.JSONDecodeError, AttributeError):
+            self._send_json({"ok": False, "error": "Invalid JSON"}, status=400)
+            return
+        if not isinstance(token, str):
+            self._send_json({"ok": False, "error": "Invalid action token"}, status=400)
+            return
+        with self.pending_actions_lock:
+            pending = self.pending_actions.pop(token, None)
+        if pending is None or time.monotonic() - pending[0] >= 60:
+            self._send_json({"ok": False, "error": "Action token expired or already used"}, status=400)
+            return
+        results = self.assistant.execute_actions(pending[1])
+        self._send_json({"ok": True, "results": results})
 
     def _handle_face(self) -> None:
         try:

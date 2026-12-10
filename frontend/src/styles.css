@@ -179,9 +179,9 @@ body::before {
   bottom: 28px;
   z-index: 4;
   display: grid;
-  grid-template-columns: minmax(0, 420px) auto;
+  grid-template-columns: minmax(0, 420px) auto auto;
   gap: 10px;
-  width: min(88vw, 540px);
+  width: min(94vw, 760px);
   transform: translateX(-50%);
 }
 

@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import time
+import asyncio
+import os
+import logging
+import re
 from datetime import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .actions import (
     ActionError,
@@ -23,17 +27,28 @@ from .actions import (
     get_system_stats,
 )
 from .conversation import ConversationError, GeminiConversation
+from .brain_client import BrainClient, BrainError
+from .capabilities import ActionExecutor, CAPABILITIES
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class AssistantResponse:
     text: str
     handled: bool = True
+    actions: list[dict] = field(default_factory=list)
 
 
 class IRAAssistant:
-    def __init__(self, conversation: GeminiConversation | None = None) -> None:
+    def __init__(self, conversation: GeminiConversation | None = None, brain_client: BrainClient | None = None,
+                 action_executor: ActionExecutor | None = None, confirmation_callback=None) -> None:
         self.conversation = conversation or GeminiConversation()
+        self.brain_client = brain_client or BrainClient(capabilities=list(CAPABILITIES))
+        self.action_executor = action_executor or ActionExecutor(
+            device_id=self.brain_client.device_id,
+            confirm=confirmation_callback or self._confirm_by_voice,
+        )
         from .virtual_world import VirtualWorld
         self.virtual_world = VirtualWorld()
         self.recent_modifications = []
@@ -44,19 +59,31 @@ class IRAAssistant:
     # Public entry point — measures and logs per-stage performance
     # ------------------------------------------------------------------
     def handle(self, message: str) -> AssistantResponse:
-        """Profiling wrapper: delegates to _handle_internal and prints [PERF] logs."""
-        self._llm_time = 0.0
-        t_start = time.perf_counter()
-        response = self._handle_internal(message)
-        t_end   = time.perf_counter()
+        """Forward every user request to IRA-OS; this device only runs returned actions."""
+        if not isinstance(message, str) or not message.strip():
+            return AssistantResponse("I'm here. Tell me what you want to do.", handled=False)
+        started = time.perf_counter()
+        try:
+            frame = asyncio.run(self.brain_client.request(message.strip()))
+        except BrainError as exc:
+            return AssistantResponse(str(exc), handled=False)
+        except Exception:
+            return AssistantResponse("IRA-OS is unavailable. I could not reach the assistant brain.", handled=False)
+        reply = frame["reply"]
+        logger.debug("Brain request completed in %.0f ms", (time.perf_counter() - started) * 1000)
+        actions = frame.get("actions", [])
+        return AssistantResponse(reply, actions=actions if isinstance(actions, list) else [])
 
-        total_ms  = (t_end - t_start) * 1000
-        llm_ms    = self._llm_time * 1000
-        intent_ms = total_ms - llm_ms
+    def execute_actions(self, actions: list[dict]) -> list[str]:
+        return self.action_executor.execute(actions)
 
-        print(f"[PERF] Command processing: {intent_ms:.0f} ms")
-        print(f"[PERF] Gemini response generation: {llm_ms:.0f} ms")
-        return response
+    @staticmethod
+    def _confirm_by_voice(capability: str) -> bool:
+        from .voice import VoiceAssistant
+        voice = VoiceAssistant()
+        voice.speak(f"Do you want me to {capability.replace('_', ' ')}?")
+        answer = voice.listen(timeout=5.0, phrase_time_limit=5.0)
+        return bool(answer and re.match(r"^yes\b", answer.strip(), re.IGNORECASE))
 
     def _handle_internal(self, message: str) -> AssistantResponse:
         command = self._normalize_command(message)
