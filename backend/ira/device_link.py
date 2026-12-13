@@ -14,6 +14,7 @@ import logging
 import secrets
 import threading
 import time
+import urllib.request
 from typing import Any, Callable
 
 try:
@@ -24,6 +25,19 @@ except ImportError:  # Declared in requirements; keeps unrelated tests importabl
 logger = logging.getLogger(__name__)
 
 ActionHandler = Callable[[dict[str, Any]], "tuple[bool, str]"]
+
+
+def split_urls(value: str | list[str]) -> list[str]:
+    """``IRA_BRAIN_URL`` may list several brains, main first: ``ws://phone...,ws://laptop...``."""
+    items = value.split(",") if isinstance(value, str) else list(value)
+    urls = [u.strip() for u in items if u and u.strip()]
+    if not urls:
+        raise ValueError("No IRA-OS address configured")
+    return urls
+
+
+def health_url(url: str) -> str:
+    return url.replace("wss://", "https://", 1).replace("ws://", "http://", 1).removesuffix("/v1/device") + "/health"
 
 
 class LinkError(RuntimeError):
@@ -45,10 +59,15 @@ def _connect(url: str, token: str):
 
 
 class DeviceLink:
-    def __init__(self, url: str, token: str, device_id: str, name: str, capabilities: list[dict[str, Any]],
+    def __init__(self, url: str | list[str], token: str, device_id: str, name: str, capabilities: list[dict[str, Any]],
                  on_action: ActionHandler, platform: str = "windows", request_timeout: float = 30.0,
-                 max_backoff: float = 30.0) -> None:
-        self.url, self.token, self.device_id, self.name = url, token, device_id, name
+                 max_backoff: float = 30.0, primary_check: float = 300.0) -> None:
+        # The first address is the main brain; later ones are standbys used while it is unreachable.
+        self.urls = split_urls(url)
+        self.url = self.urls[0]
+        self.active_url: str | None = None
+        self.primary_check = primary_check
+        self.token, self.device_id, self.name = token, device_id, name
         self.capabilities, self.on_action, self.platform = capabilities, on_action, platform
         self.request_timeout, self.max_backoff = request_timeout, max_backoff
         self.status = "offline"
@@ -133,10 +152,13 @@ class DeviceLink:
 
     async def _main(self) -> None:
         backoff = 1.0
+        index = 0
         while not self._stopping:
             self._set_status("reconnecting" if self.status != "offline" else "connecting")
+            url = self.urls[index]
+            back_to_main = False
             try:
-                async with _connect(self.url, self.token) as ws:
+                async with _connect(url, self.token) as ws:
                     await ws.send(json.dumps({"type": "hello", "device_id": self.device_id, "name": self.name,
                                               "platform": self.platform, "capabilities": self.capabilities}))
                     welcome = json.loads(await asyncio.wait_for(ws.recv(), 10))
@@ -144,11 +166,12 @@ class DeviceLink:
                         raise LinkError(f"Unexpected handshake reply: {str(welcome)[:200]}")
                     self.devices = welcome.get("devices") if isinstance(welcome.get("devices"), list) else []
                     self._ws = ws
+                    self.active_url = url
                     self._set_status("connected")
                     backoff = 1.0
-                    logger.info("Connected to IRA-OS as %s", welcome.get("device_id"))
-                    async for raw in ws:
-                        await self._on_frame(raw)
+                    logger.info("Connected to IRA-OS at %s as %s%s", url, welcome.get("device_id"),
+                                " (standby brain)" if index else "")
+                    back_to_main = await self._serve(ws, on_standby=index > 0)
             except Exception as exc:
                 if self._is_auth_failure(exc):
                     self._set_status("unauthorized")
@@ -158,16 +181,49 @@ class DeviceLink:
                     logger.info("IRA-OS connection lost (%s); retrying in %.0fs", type(exc).__name__, backoff)
             finally:
                 self._ws = None
+                self.active_url = None
                 for future in self._pending.values():
                     if not future.done():
                         future.set_exception(LinkUnavailable("Connection to IRA-OS was lost"))
                 self._pending.clear()
             if self._stopping:
                 break
+            if back_to_main:
+                logger.info("Main IRA-OS brain is back; switching to it")
+                index = 0
+                continue
+            # Try the next brain straight away; wait only after every address failed.
+            index = (index + 1) % len(self.urls)
+            if index != 0:
+                continue
             self._set_status("reconnecting" if self.status != "unauthorized" else "unauthorized")
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, self.max_backoff)
         self._set_status("offline")
+
+    async def _serve(self, ws: Any, on_standby: bool) -> bool:
+        """Handle frames until the connection ends. On a standby, return True once the main brain is back."""
+        loop = asyncio.get_running_loop()
+        next_check = loop.time() + self.primary_check
+        while True:
+            if not on_standby:
+                await self._on_frame(await ws.recv())
+                continue
+            try:
+                raw = await asyncio.wait_for(ws.recv(), max(0.0, next_check - loop.time()))
+            except asyncio.TimeoutError:
+                if not self._pending and await asyncio.to_thread(self._main_is_up):
+                    return True
+                next_check = loop.time() + self.primary_check
+                continue
+            await self._on_frame(raw)
+
+    def _main_is_up(self) -> bool:
+        try:
+            with urllib.request.urlopen(health_url(self.urls[0]), timeout=3) as response:
+                return response.status == 200
+        except Exception:
+            return False
 
     @staticmethod
     def _is_auth_failure(exc: Exception) -> bool:

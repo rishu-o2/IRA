@@ -38,7 +38,11 @@ class BrainClient:
         platform: str = "",
         link: Any = None,
     ) -> None:
-        self.url = url or os.getenv("IRA_BRAIN_URL", "ws://127.0.0.1:8765/v1/device")
+        from .device_link import split_urls
+        # Main brain first, then any standby brains: "ws://main/v1/device,ws://standby/v1/device".
+        self.urls = split_urls(url or os.getenv("IRA_BRAIN_URL", "ws://127.0.0.1:8765/v1/device"))
+        self.url = self.urls[0]
+        self.last_url = self.url
         self.token = os.getenv("IRA_TOKEN", "") if token is None else token
         self.device_id = device_id or os.getenv("IRA_DEVICE_ID", "windows-laptop")
         self.capabilities = list(capabilities or [])
@@ -88,28 +92,30 @@ class BrainClient:
         last_error: Exception | None = None
         while asyncio.get_running_loop().time() < deadline:
             self._set_status("reconnecting" if last_error else "offline")
-            try:
-                reply = await self._websocket_request(text)
-                self._set_status("connected")
-                return reply
-            except BrainAuthenticationError:
-                self._set_status("offline")
-                raise
-            except BrainError:
-                self._set_status("connected")
-                raise
-            except Exception as exc:
-                last_error = exc
-                self._set_status("reconnecting")
+            for url in self.urls:
+                self.last_url = url  # a confirmation must go back to the brain that asked for it
                 try:
-                    reply = await self._http_fallback(text)
+                    reply = await self._websocket_request(text, url)
                     self._set_status("connected")
                     return reply
+                except BrainAuthenticationError:
+                    self._set_status("offline")
+                    raise
                 except BrainError:
                     self._set_status("connected")
                     raise
-                except Exception as http_exc:
-                    last_error = http_exc
+                except Exception as exc:
+                    last_error = exc
+                    self._set_status("reconnecting")
+                    try:
+                        reply = await self._http_fallback(text, url)
+                        self._set_status("connected")
+                        return reply
+                    except BrainError:
+                        self._set_status("connected")
+                        raise
+                    except Exception as http_exc:
+                        last_error = http_exc
             await asyncio.sleep(min(delay, max(0, deadline - asyncio.get_running_loop().time())))
             delay = min(delay * 2, 4.0)
         self._set_status("offline")
@@ -125,7 +131,7 @@ class BrainClient:
         """Answer a confirmation IRA-OS asked for (a risky action on another device)."""
         if self.link is not None and self.link.connected:
             return await self.link.confirm(confirmation_id, approve)
-        endpoint = self.url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+        endpoint = self.last_url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
         endpoint = endpoint.removesuffix("/v1/device") + "/v1/confirm"
         body = {"id": confirmation_id, "approve": approve, "device_id": self.device_id}
 
@@ -140,13 +146,13 @@ class BrainClient:
         except (URLError, OSError, ValueError) as exc:
             raise BrainError("IRA-OS is unavailable. I could not send the confirmation.") from exc
 
-    async def _websocket_request(self, text: str) -> dict[str, Any]:
+    async def _websocket_request(self, text: str, url: str | None = None) -> dict[str, Any]:
         if websockets is None:
             raise RuntimeError("The websockets package is not installed")
         headers = {"Authorization": f"Bearer {self.token}"}
         try:
             header_parameter = "additional_headers" if "additional_headers" in inspect.signature(websockets.connect).parameters else "extra_headers"
-            connection = websockets.connect(self.url, open_timeout=3, **{header_parameter: headers})
+            connection = websockets.connect(url or self.url, open_timeout=3, **{header_parameter: headers})
             async with connection as ws:
                 await ws.send(json.dumps(self._payload(text)))
                 while True:
@@ -169,8 +175,8 @@ class BrainClient:
                 ) from exc
             raise
 
-    async def _http_fallback(self, text: str) -> dict[str, Any]:
-        endpoint = self.url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+    async def _http_fallback(self, text: str, url: str | None = None) -> dict[str, Any]:
+        endpoint = (url or self.url).replace("wss://", "https://", 1).replace("ws://", "http://", 1)
         endpoint = endpoint.removesuffix("/v1/device") + "/v1/chat"
 
         def post() -> dict[str, Any]:

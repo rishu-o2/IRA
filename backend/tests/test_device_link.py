@@ -18,8 +18,9 @@ from ira.device_link import DeviceLink
 class FakeBrain:
     """A scripted IRA-OS on its own thread, so the link's blocking waits cannot stall it."""
 
-    def __init__(self, handler):
+    def __init__(self, handler, port=0):
         self.handler = handler
+        self.requested_port = port
         self.loop = asyncio.new_event_loop()
         self.ready = threading.Event()
         self.port = 0
@@ -31,7 +32,13 @@ class FakeBrain:
         asyncio.set_event_loop(self.loop)
 
         async def main():
-            self.server = await websockets.serve(self.handler, "127.0.0.1", 0)
+            def health(connection, request):
+                # Like IRA-OS, answer plain GET /health so links can tell the brain is back.
+                if request.path == "/health":
+                    return connection.respond(200, "ok")
+                return None
+
+            self.server = await websockets.serve(self.handler, "127.0.0.1", self.requested_port, process_request=health)
             self.port = self.server.sockets[0].getsockname()[1]
             self.ready.set()
             await self.server.wait_closed()

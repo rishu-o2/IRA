@@ -38,7 +38,22 @@ class IRARequestHandler(BaseHTTPRequestHandler):
         # Rejecting unknown Host headers stops DNS-rebinding pages posing as 127.0.0.1.
         return self.headers.get("Host", "") in ALLOWED_HOSTS
 
+    def _discard_body(self) -> None:
+        # Read what the client sent before refusing it; otherwise Windows may reset the
+        # connection and the client sees "connection aborted" instead of the error.
+        try:
+            remaining = min(int(self.headers.get("Content-Length", "0") or 0), 1_000_000)
+        except ValueError:
+            remaining = 0
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 65536))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+
     def _authorized(self) -> bool:
+        if not self._host_allowed() or not key_matches(self._key(), self.headers.get(AGENT_KEY_HEADER)):
+            self._discard_body()
         if not self._host_allowed():
             self._send_json({"ok": False, "error": "Forbidden host"}, status=403)
             return False
@@ -219,7 +234,7 @@ def start_device_link(assistant: IRAAssistant):
     client = assistant.brain_client
     if not client.token or os.getenv("IRA_PERSISTENT_LINK", "1") == "0":
         return None
-    link = DeviceLink(client.url, client.token, client.device_id,
+    link = DeviceLink(client.urls, client.token, client.device_id,
                       os.getenv("IRA_DEVICE_NAME", "Windows laptop"), brain_capabilities(),
                       assistant.action_executor.execute_remote, platform="windows")
     # The desktop UI knows connected, reconnecting and offline.
