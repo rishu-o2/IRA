@@ -38,13 +38,15 @@ class AssistantResponse:
     text: str
     handled: bool = True
     actions: list[dict] = field(default_factory=list)
+    # Risky actions on other devices that IRA-OS wants the owner to approve here.
+    confirmations: list[dict] = field(default_factory=list)
 
 
 class IRAAssistant:
     def __init__(self, conversation: GeminiConversation | None = None, brain_client: BrainClient | None = None,
                  action_executor: ActionExecutor | None = None, confirmation_callback=None) -> None:
         self.conversation = conversation or GeminiConversation()
-        self.brain_client = brain_client or BrainClient(capabilities=list(CAPABILITIES))
+        self.brain_client = brain_client or BrainClient(capabilities=list(CAPABILITIES), platform="windows")
         self.action_executor = action_executor or ActionExecutor(
             device_id=self.brain_client.device_id,
             confirm=confirmation_callback or self._confirm_by_voice,
@@ -72,10 +74,39 @@ class IRAAssistant:
         reply = frame["reply"]
         logger.debug("Brain request completed in %.0f ms", (time.perf_counter() - started) * 1000)
         actions = frame.get("actions", [])
-        return AssistantResponse(reply, actions=actions if isinstance(actions, list) else [])
+        confirmations = frame.get("confirmations", [])
+        return AssistantResponse(reply, actions=actions if isinstance(actions, list) else [],
+                                 confirmations=confirmations if isinstance(confirmations, list) else [])
 
     def execute_actions(self, actions: list[dict]) -> list[str]:
         return self.action_executor.execute(actions)
+
+    def answer_confirmations(self, confirmations: list[dict]) -> list[str]:
+        """Ask the owner about each risky action on another device and send the answer to IRA-OS."""
+        results: list[str] = []
+        for item in confirmations[:5]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            capability = str(item.get("capability", "do that"))[:80]
+            device = str(item.get("device", "the other device"))[:80]
+            confirm = self.action_executor.confirm
+            approve = bool(confirm and confirm(f"{capability} on {device}"))
+            try:
+                outcome = asyncio.run(self.brain_client.confirm(item["id"], approve))
+            except Exception:
+                results.append(f"I could not send your answer about {capability} on {device}.")
+                continue
+            status = outcome.get("status") if isinstance(outcome, dict) else None
+            if status == "done":
+                results.append(str(outcome.get("message") or f"Done: {capability} on {device}."))
+            elif status == "cancelled":
+                results.append(f"Cancelled {capability} on {device}.")
+            elif status == "expired":
+                results.append("That request expired.")
+            else:
+                message = outcome.get("message") if isinstance(outcome, dict) else ""
+                results.append(str(message or f"{capability} on {device} did not work."))
+        return results
 
     @staticmethod
     def _confirm_by_voice(capability: str) -> bool:

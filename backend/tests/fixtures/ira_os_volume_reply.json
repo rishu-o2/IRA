@@ -1,0 +1,11 @@
+{
+  "reply": "Setting the volume to 30 percent.",
+  "actions": [
+    {
+      "device": "windows-laptop",
+      "capability": "set_volume",
+      "args": {"level": 30}
+    }
+  ],
+  "remembered": []
+}

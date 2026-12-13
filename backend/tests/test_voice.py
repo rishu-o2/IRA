@@ -65,3 +65,48 @@ def test_wake_and_sleep_words() -> None:
     assert is_sleep_word("standby") is True
     assert is_sleep_word("open website google.com") is False
 
+
+def test_whisper_temporary_audio_is_deleted_after_transcription(monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+    from ira import voice
+
+    captured_paths = []
+
+    class Audio:
+        def get_wav_data(self):
+            return b"temporary wav bytes"
+
+    class Source:
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return None
+
+    class Microphone:
+        def __enter__(self):
+            return Source()
+        def __exit__(self, *_args):
+            return None
+
+    class Recognizer:
+        dynamic_energy_threshold = True
+        def adjust_for_ambient_noise(self, *_args, **_kwargs):
+            return None
+        def listen(self, *_args, **_kwargs):
+            return Audio()
+
+    class Whisper:
+        def transcribe(self, path, **_kwargs):
+            captured_paths.append(path)
+            assert Path(path).exists()
+            return [SimpleNamespace(text="hello brain")], None
+
+    monkeypatch.setattr(voice.sr, "Recognizer", Recognizer)
+    monkeypatch.setattr(voice, "get_working_microphone", Microphone)
+    monkeypatch.setattr(voice, "_whisper_model", Whisper())
+
+    assert voice.listen_for_command() == "hello brain"
+    assert len(captured_paths) == 1
+    assert not Path(captured_paths[0]).exists()
+

@@ -140,27 +140,68 @@ class ActionExecutor:
             return []
         results: list[str] = []
         for action in actions_list[:20]:
-            try:
-                if not isinstance(action, dict):
-                    logger.warning("Ignoring malformed brain action")
-                    continue
-                target = action.get("device")
-                if target != self.device_id:
-                    logger.info("Ignoring action addressed to another device")
-                    continue
-                capability_name = action.get("capability")
-                capability = CAPABILITIES.get(capability_name) if isinstance(capability_name, str) else None
-                if capability is None:
-                    label = capability_name[:80] if isinstance(capability_name, str) else "invalid"
-                    results.append(f"Refused unknown capability: {label}.")
-                    continue
-                args = capability.validate(action.get("args", {}))
-                requires_confirmation = action.get("requires_confirmation") is True or _requires_local_confirmation(capability_name)
-                if requires_confirmation and (self.confirm is None or not self.confirm(capability_name)):
-                    results.append(f"Cancelled {capability_name}; confirmation was not given.")
-                    continue
-                results.append(str(capability.handler(**args)))
-            except Exception as exc:
-                logger.warning("Refused or failed brain action (%s)", action.get("capability") if isinstance(action, dict) else "invalid")
-                results.append(f"Action refused: {exc}")
+            if not isinstance(action, dict):
+                logger.warning("Ignoring malformed brain action")
+                continue
+            if action.get("device") != self.device_id:
+                logger.info("Ignoring action addressed to another device")
+                continue
+            results.append(self.execute_one(action)[1])
         return results
+
+    def execute_remote(self, frame: dict[str, Any]) -> tuple[bool, str]:
+        """Run an ``action`` frame that another device asked IRA-OS to send here."""
+        return self.execute_one({
+            "capability": frame.get("capability"),
+            "args": frame.get("args", {}),
+            "requires_confirmation": frame.get("requires_confirmation") is True,
+        })
+
+    def execute_one(self, action: dict[str, Any]) -> tuple[bool, str]:
+        """Validate and run one action; returns ``(ok, message)``."""
+        capability_name = action.get("capability")
+        try:
+            capability = CAPABILITIES.get(capability_name) if isinstance(capability_name, str) else None
+            if capability is None:
+                label = capability_name[:80] if isinstance(capability_name, str) else "invalid"
+                return False, f"Refused unknown capability: {label}."
+            args = capability.validate(action.get("args", {}))
+            # The local sensitive list always asks here, even if the brain says the owner already agreed.
+            requires_confirmation = action.get("requires_confirmation") is True or _requires_local_confirmation(capability_name)
+            if requires_confirmation and (self.confirm is None or not self.confirm(capability_name)):
+                return False, f"Cancelled {capability_name}; confirmation was not given."
+            return True, str(capability.handler(**args))
+        except Exception as exc:
+            logger.warning("Refused or failed brain action (%s)", capability_name if isinstance(capability_name, str) else "invalid")
+            return False, f"Action refused: {exc}"
+
+
+_TYPE_NAMES = {str: "string", int: "int", float: "number", bool: "bool"}
+
+
+def brain_capabilities() -> list[dict[str, Any]]:
+    """Describe every capability with its exact arguments, in the IRA-OS hello format."""
+    described = []
+    for name, capability in CAPABILITIES.items():
+        args: dict[str, Any] = {}
+        for arg, kind in capability.schema.items():
+            spec: dict[str, Any] = {"type": _TYPE_NAMES[kind]}
+            if capability.ranges and arg in capability.ranges:
+                spec["min"], spec["max"] = capability.ranges[arg]
+            args[arg] = spec
+        entry: dict[str, Any] = {"name": name, "args": args}
+        if name in DESCRIPTIONS:
+            entry["description"] = DESCRIPTIONS[name]
+        described.append(entry)
+    return described
+
+
+DESCRIPTIONS = {
+    "open_app": "Open an app by name: " + ", ".join(sorted(set(APP_ALIASES.values()))),
+    "open_url": "Open an http(s) website in the browser",
+    "set_volume": "Set the laptop's master volume in percent",
+    "mute": "Mute the laptop's sound",
+    "lock_screen": "Lock the laptop",
+    "media_play_pause": "Play or pause the current media",
+    "list_running_apps": "List the apps running on the laptop",
+}

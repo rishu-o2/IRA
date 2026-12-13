@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from ira.assistant import IRAAssistant
-from ira.brain_client import BrainError
+from ira.brain_client import BrainAuthenticationError, BrainError
 from ira.capabilities import ActionExecutor, CAPABILITIES, Capability
 
 
@@ -40,6 +40,15 @@ def test_unreachable_brain_returns_spoken_fallback():
     response = assistant.handle("hello")
     assert response.handled is False
     assert "unavailable" in response.text
+
+
+def test_authentication_failure_returns_clear_token_message():
+    assistant, _ = assistant_for(error=BrainAuthenticationError(
+        "IRA-OS authentication failed. IRA_TOKEN is wrong or was rejected; check the device token."
+    ))
+    response = assistant.handle("hello")
+    assert response.handled is False
+    assert "IRA_TOKEN is wrong" in response.text
 
 
 def test_valid_brain_action_runs_allowlisted_handler(monkeypatch):

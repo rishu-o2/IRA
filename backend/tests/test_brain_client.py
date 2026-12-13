@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from pathlib import Path
 
 import pytest
 websockets = pytest.importorskip("websockets")
 
 from ira.brain_client import BrainAuthenticationError, BrainClient, BrainError
+from ira.assistant import IRAAssistant
+from ira.capabilities import ActionExecutor, CAPABILITIES, Capability
 
 
 def run(coro):
@@ -111,5 +114,37 @@ def test_policy_close_is_auth_failure_without_reconnect_storm():
                 await client.request("hello")
         assert attempts == 1
         assert client.status == "offline"
+
+    run(scenario())
+
+
+def test_device_end_to_end_reply_and_volume_action(monkeypatch):
+    calls = []
+    monkeypatch.setitem(CAPABILITIES, "set_volume", Capability(
+        lambda level: calls.append(level) or f"Volume set to {level}%.",
+        {"level": int}, {"level": (0, 100)},
+    ))
+    # IRA-OS isn't part of this repo and isn't reachable here; replay the supplied wire shape.
+    frame = json.loads((Path(__file__).parent / "fixtures" / "ira_os_volume_reply.json").read_text(encoding="utf-8"))
+
+    async def scenario():
+        async def handler(ws):
+            payload = json.loads(await ws.recv())
+            assert payload["device_id"] == "windows-laptop"
+            assert "set_volume" in payload["capabilities"]
+            await ws.send(json.dumps(frame))
+
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            client = BrainClient(f"ws://127.0.0.1:{port}/v1/device", "test-token", timeout=3,
+                                 capabilities=list(CAPABILITIES))
+            assistant = IRAAssistant(brain_client=client,
+                                     action_executor=ActionExecutor("windows-laptop"))
+            # IRAAssistant's public API is synchronous; run it outside this test event loop.
+            response = await asyncio.to_thread(assistant.handle, "set the volume to 30")
+            assert response.text == "Setting the volume to 30 percent."
+            assert calls == []
+            results = assistant.execute_actions(response.actions)
+            assert results == ["Volume set to 30%."]
 
     run(scenario())

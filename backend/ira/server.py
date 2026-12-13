@@ -5,11 +5,17 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from .agent_auth import HEADER as AGENT_KEY_HEADER, key_matches, load_or_create_key
 from .assistant import IRAAssistant
 from .face import FaceRecognitionError, detect_faces
 
-HOST = "0.0.0.0"
+# Only this laptop may talk to the agent. Other devices reach it through IRA-OS.
+HOST = os.getenv("IRA_AGENT_HOST", "127.0.0.1")
 PORT = int(os.getenv("IRA_AGENT_PORT", "8766"))
+# Pages that may call the agent from a browser engine: the packaged Electron app
+# (file://, sent as "null") and the Vite dev server. Requests still need the agent key.
+ALLOWED_ORIGINS = {"null", "http://localhost:5173", "http://127.0.0.1:5173"}
+ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"}
 
 
 import time
@@ -18,18 +24,46 @@ import threading
 
 class IRARequestHandler(BaseHTTPRequestHandler):
     assistant = IRAAssistant()
-    pending_actions: dict[str, tuple[float, list[dict]]] = {}
+    pending_actions: dict[str, tuple[float, list[dict], list[dict]]] = {}
     pending_actions_lock = threading.Lock()
+    agent_key: str | None = None
+
+    @classmethod
+    def _key(cls) -> str:
+        if cls.agent_key is None:
+            cls.agent_key = load_or_create_key()
+        return cls.agent_key
+
+    def _host_allowed(self) -> bool:
+        # Rejecting unknown Host headers stops DNS-rebinding pages posing as 127.0.0.1.
+        return self.headers.get("Host", "") in ALLOWED_HOSTS
+
+    def _authorized(self) -> bool:
+        if not self._host_allowed():
+            self._send_json({"ok": False, "error": "Forbidden host"}, status=403)
+            return False
+        if not key_matches(self._key(), self.headers.get(AGENT_KEY_HEADER)):
+            self._send_json({"ok": False, "error": "Unauthorized"}, status=401)
+            return False
+        return True
 
     def do_OPTIONS(self) -> None:
+        if not self._host_allowed():
+            self._send_empty(403)
+            return
         self._send_empty(204)
 
     def do_GET(self) -> None:
+        if self.path == "/health":
+            if self._host_allowed():
+                self._send_json({"ok": True, "name": "IRA", "features": ["command", "voice", "face", "brain"]})
+            else:
+                self._send_json({"ok": False, "error": "Forbidden host"}, status=403)
+            return
+        if not self._authorized():
+            return
         if self.path == "/status":
             self._send_json({"brain": self.assistant.brain_client.status})
-            return
-        if self.path == "/health":
-            self._send_json({"ok": True, "name": "IRA", "features": ["command", "voice", "face", "brain"]})
             return
 
         if self.path == "/virtual_world":
@@ -43,6 +77,8 @@ class IRARequestHandler(BaseHTTPRequestHandler):
         self._send_json({"ok": False, "error": "Not found"}, status=404)
 
     def do_POST(self) -> None:
+        if not self._authorized():
+            return
         t_req_start = time.perf_counter()
         print(f"[PERF] Request received: {self.path}")
 
@@ -82,12 +118,12 @@ class IRARequestHandler(BaseHTTPRequestHandler):
             return
 
         action_token = None
-        if response.actions:
+        if response.actions or response.confirmations:
             action_token = secrets.token_urlsafe(24)
             now = time.monotonic()
             with self.pending_actions_lock:
                 type(self).pending_actions = {key: value for key, value in type(self).pending_actions.items() if now - value[0] < 60}
-                type(self).pending_actions[action_token] = (now, response.actions)
+                type(self).pending_actions[action_token] = (now, response.actions, response.confirmations)
         self._send_json({
                 "ok": response.handled,
                 "text": response.text,
@@ -112,7 +148,7 @@ class IRARequestHandler(BaseHTTPRequestHandler):
         if pending is None or time.monotonic() - pending[0] >= 60:
             self._send_json({"ok": False, "error": "Action token expired or already used"}, status=400)
             return
-        results = self.assistant.execute_actions(pending[1])
+        results = self.assistant.execute_actions(pending[1]) + self.assistant.answer_confirmations(pending[2])
         self._send_json({"ok": True, "results": results})
 
     def _handle_face(self) -> None:
@@ -168,30 +204,38 @@ class IRARequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(encoded)
 
     def _send_cors_headers(self) -> None:
-        origin = self.headers.get("Origin", "*")
-        self.send_header("Access-Control-Allow-Origin", origin)
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Access-Control-Allow-Credentials", "true")
+        origin = self.headers.get("Origin")
+        if origin in ALLOWED_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", f"Content-Type, {AGENT_KEY_HEADER}")
+            self.send_header("Vary", "Origin")
+
+
+def start_device_link(assistant: IRAAssistant):
+    """Keep this laptop connected to IRA-OS so other devices can control it."""
+    from .capabilities import brain_capabilities
+    from .device_link import DeviceLink
+    client = assistant.brain_client
+    if not client.token or os.getenv("IRA_PERSISTENT_LINK", "1") == "0":
+        return None
+    link = DeviceLink(client.url, client.token, client.device_id,
+                      os.getenv("IRA_DEVICE_NAME", "Windows laptop"), brain_capabilities(),
+                      assistant.action_executor.execute_remote, platform="windows")
+    # The desktop UI knows connected, reconnecting and offline.
+    link.add_status_listener(lambda status: client._set_status(
+        {"connecting": "reconnecting", "unauthorized": "offline"}.get(status, status)))
+    client.link = link
+    link.start()
+    return link
 
 
 def main() -> None:
+    IRARequestHandler._key()
     server = ThreadingHTTPServer((HOST, PORT), IRARequestHandler)
-    
-    # Get local IP for network access
-    local_ip = HOST if HOST != "0.0.0.0" else "127.0.0.1"
-    try:
-        import socket
-        # Get the actual local network IP
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        local_ip = s.getsockname()[0]
-        s.close()
-    except Exception:
-        pass
+    link = start_device_link(IRARequestHandler.assistant)
     
     print(f"IRA backend server listening on http://{HOST}:{PORT}")
-    print(f"Network accessible at: http://{local_ip}:{PORT}")
     print("Frontend can use the unified backend routes: /health, /command, /face.")
 
     try:
@@ -199,6 +243,8 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nIRA backend server stopped.")
     finally:
+        if link is not None:
+            link.stop()
         server.server_close()
 
 
