@@ -35,11 +35,16 @@ class BrainClient:
         capabilities: list[str] | None = None,
         status_callback: Callable[[str], None] | None = None,
         timeout: float = 30.0,
+        platform: str = "",
+        link: Any = None,
     ) -> None:
         self.url = url or os.getenv("IRA_BRAIN_URL", "ws://127.0.0.1:8765/v1/device")
         self.token = os.getenv("IRA_TOKEN", "") if token is None else token
         self.device_id = device_id or os.getenv("IRA_DEVICE_ID", "windows-laptop")
         self.capabilities = list(capabilities or [])
+        self.platform = platform
+        # A DeviceLink that stays connected; when it is up, requests go through it.
+        self.link = link
         self.status_callback = status_callback
         self.timeout = timeout
         self.status = "offline"
@@ -61,6 +66,14 @@ class BrainClient:
         if not self.token:
             self._set_status("offline")
             raise BrainError("IRA-OS is unavailable. I could not reach the assistant brain.")
+        if self.link is not None and self.link.connected:
+            try:
+                frame = self._parse_frame(await self.link.request(text))
+                if frame is not None:
+                    self._set_status("connected")
+                    return frame
+            except Exception as exc:
+                logger.info("Persistent IRA-OS connection failed (%s); using a one-off request", type(exc).__name__)
         try:
             return await asyncio.wait_for(self._request_with_reconnect(text), timeout=self.timeout)
         except BrainAuthenticationError:
@@ -103,7 +116,29 @@ class BrainClient:
         raise BrainError("IRA-OS is unavailable. I could not reach the assistant brain.") from last_error
 
     def _payload(self, text: str) -> dict[str, Any]:
-        return {"text": text, "device_id": self.device_id, "capabilities": self.capabilities}
+        payload = {"text": text, "device_id": self.device_id, "capabilities": self.capabilities}
+        if self.platform:
+            payload["platform"] = self.platform
+        return payload
+
+    async def confirm(self, confirmation_id: str, approve: bool) -> dict[str, Any]:
+        """Answer a confirmation IRA-OS asked for (a risky action on another device)."""
+        if self.link is not None and self.link.connected:
+            return await self.link.confirm(confirmation_id, approve)
+        endpoint = self.url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+        endpoint = endpoint.removesuffix("/v1/device") + "/v1/confirm"
+        body = {"id": confirmation_id, "approve": approve, "device_id": self.device_id}
+
+        def post() -> dict[str, Any]:
+            request = Request(endpoint, data=json.dumps(body).encode("utf-8"), method="POST",
+                              headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
+            with urlopen(request, timeout=min(self.timeout, 20)) as response:
+                return json.loads(response.read().decode("utf-8"))
+
+        try:
+            return await asyncio.to_thread(post)
+        except (URLError, OSError, ValueError) as exc:
+            raise BrainError("IRA-OS is unavailable. I could not send the confirmation.") from exc
 
     async def _websocket_request(self, text: str) -> dict[str, Any]:
         if websockets is None:
@@ -175,4 +210,9 @@ class BrainClient:
         if not isinstance(remembered, list):
             logger.warning("Ignoring malformed IRA-OS reply frame (remembered must be a list)")
             return None
-        return {"reply": frame["reply"], "actions": actions, "remembered": remembered}
+        parsed = {"reply": frame["reply"], "actions": actions, "remembered": remembered}
+        for key in ("dispatched", "confirmations"):
+            value = frame.get(key)
+            if isinstance(value, list):
+                parsed[key] = [item for item in value if isinstance(item, dict)]
+        return parsed

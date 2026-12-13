@@ -1,0 +1,230 @@
+"""A connection to IRA-OS that stays open (device protocol version 2).
+
+While connected, this laptop appears in the brain's device list, so commands
+spoken on other devices (for example "lock my laptop" said to the phone) reach
+it. The connection runs on its own thread and event loop, reconnects with
+backoff, and runs incoming actions through ``on_action`` in a worker thread.
+"""
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import logging
+import secrets
+import threading
+import time
+from typing import Any, Callable
+
+try:
+    import websockets
+except ImportError:  # Declared in requirements; keeps unrelated tests importable.
+    websockets = None
+
+logger = logging.getLogger(__name__)
+
+ActionHandler = Callable[[dict[str, Any]], "tuple[bool, str]"]
+
+
+class LinkError(RuntimeError):
+    pass
+
+
+class LinkUnavailable(LinkError):
+    """Not connected right now; callers may fall back to one-shot requests."""
+
+
+class LinkAuthError(LinkError):
+    pass
+
+
+def _connect(url: str, token: str):
+    headers = {"Authorization": f"Bearer {token}"}
+    name = "additional_headers" if "additional_headers" in inspect.signature(websockets.connect).parameters else "extra_headers"
+    return websockets.connect(url, open_timeout=5, ping_interval=20, ping_timeout=20, **{name: headers})
+
+
+class DeviceLink:
+    def __init__(self, url: str, token: str, device_id: str, name: str, capabilities: list[dict[str, Any]],
+                 on_action: ActionHandler, platform: str = "windows", request_timeout: float = 30.0,
+                 max_backoff: float = 30.0) -> None:
+        self.url, self.token, self.device_id, self.name = url, token, device_id, name
+        self.capabilities, self.on_action, self.platform = capabilities, on_action, platform
+        self.request_timeout, self.max_backoff = request_timeout, max_backoff
+        self.status = "offline"
+        self.devices: list[dict[str, Any]] = []
+        self._listeners: list[Callable[[str], None]] = []
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._ws: Any = None
+        self._pending: dict[str, asyncio.Future] = {}
+        self._stopping = False
+        self._ready = threading.Event()
+
+    # ----- lifecycle -------------------------------------------------------
+    def add_status_listener(self, callback: Callable[[str], None]) -> None:
+        self._listeners.append(callback)
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        if websockets is None:
+            raise LinkError("The websockets package is not installed")
+        self._thread = threading.Thread(target=self._run, name="ira-device-link", daemon=True)
+        self._thread.start()
+        self._ready.wait(5)
+
+    def stop(self) -> None:
+        self._stopping = True
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(self._close()))
+        if self._thread is not None:
+            self._thread.join(5)
+
+    def wait_connected(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while not self.connected and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return self.connected
+
+    @property
+    def connected(self) -> bool:
+        return self.status == "connected" and self._ws is not None
+
+    # ----- calls from other threads / event loops --------------------------
+    async def request(self, text: str) -> dict[str, Any]:
+        """Send what the owner said and return the brain's reply frame."""
+        return await self._call(self._send_and_wait, {"type": "request", "text": text})
+
+    async def confirm(self, confirmation_id: str, approve: bool) -> dict[str, Any]:
+        return await self._call(self._send_and_wait, {"type": "confirm", "id": confirmation_id, "approve": approve},
+                                confirmation_id)
+
+    async def _call(self, func: Callable[..., Any], *args: Any) -> dict[str, Any]:
+        if not self.connected or self._loop is None:
+            raise LinkUnavailable("Not connected to IRA-OS")
+        future = asyncio.run_coroutine_threadsafe(func(*args), self._loop)
+        return await asyncio.wrap_future(future)
+
+    # ----- inside the link's own loop --------------------------------------
+    def _run(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self._loop)
+        self._ready.set()
+        try:
+            self._loop.run_until_complete(self._main())
+        finally:
+            self._loop.close()
+
+    def _set_status(self, status: str) -> None:
+        if status == self.status:
+            return
+        self.status = status
+        for callback in list(self._listeners):
+            try:
+                callback(status)
+            except Exception:
+                logger.debug("Link status callback failed", exc_info=True)
+
+    async def _close(self) -> None:
+        if self._ws is not None:
+            await self._ws.close()
+
+    async def _main(self) -> None:
+        backoff = 1.0
+        while not self._stopping:
+            self._set_status("reconnecting" if self.status != "offline" else "connecting")
+            try:
+                async with _connect(self.url, self.token) as ws:
+                    await ws.send(json.dumps({"type": "hello", "device_id": self.device_id, "name": self.name,
+                                              "platform": self.platform, "capabilities": self.capabilities}))
+                    welcome = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                    if not isinstance(welcome, dict) or welcome.get("type") != "welcome":
+                        raise LinkError(f"Unexpected handshake reply: {str(welcome)[:200]}")
+                    self.devices = welcome.get("devices") if isinstance(welcome.get("devices"), list) else []
+                    self._ws = ws
+                    self._set_status("connected")
+                    backoff = 1.0
+                    logger.info("Connected to IRA-OS as %s", welcome.get("device_id"))
+                    async for raw in ws:
+                        await self._on_frame(raw)
+            except Exception as exc:
+                if self._is_auth_failure(exc):
+                    self._set_status("unauthorized")
+                    logger.warning("IRA-OS rejected the device token; check IRA_TOKEN")
+                    backoff = 60.0
+                elif not self._stopping:
+                    logger.info("IRA-OS connection lost (%s); retrying in %.0fs", type(exc).__name__, backoff)
+            finally:
+                self._ws = None
+                for future in self._pending.values():
+                    if not future.done():
+                        future.set_exception(LinkUnavailable("Connection to IRA-OS was lost"))
+                self._pending.clear()
+            if self._stopping:
+                break
+            self._set_status("reconnecting" if self.status != "unauthorized" else "unauthorized")
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, self.max_backoff)
+        self._set_status("offline")
+
+    @staticmethod
+    def _is_auth_failure(exc: Exception) -> bool:
+        close_code = getattr(getattr(exc, "rcvd", None), "code", None)
+        status = getattr(getattr(exc, "response", None), "status_code", None) or getattr(exc, "status_code", None)
+        return close_code == 1008 or status in {401, 403}
+
+    async def _send(self, frame: dict[str, Any]) -> None:
+        if self._ws is None:
+            raise LinkUnavailable("Not connected to IRA-OS")
+        await self._ws.send(json.dumps(frame))
+
+    async def _send_and_wait(self, frame: dict[str, Any], key: str | None = None) -> dict[str, Any]:
+        if key is None:
+            key = secrets.token_hex(8)
+            frame = {**frame, "id": key}
+        future = asyncio.get_running_loop().create_future()
+        self._pending[key] = future
+        try:
+            await self._send(frame)
+            return await asyncio.wait_for(future, self.request_timeout)
+        except asyncio.TimeoutError as exc:
+            raise LinkError("IRA-OS did not answer in time") from exc
+        finally:
+            self._pending.pop(key, None)
+
+    async def _on_frame(self, raw: Any) -> None:
+        try:
+            frame = json.loads(raw)
+        except (TypeError, ValueError):
+            logger.warning("Ignoring malformed IRA-OS frame (invalid JSON)")
+            return
+        if not isinstance(frame, dict):
+            return
+        kind = frame.get("type")
+        if kind in {"reply", "error", "confirm_result"}:
+            future = self._pending.get(frame.get("id")) if isinstance(frame.get("id"), str) else None
+            if future is not None and not future.done():
+                if kind == "error":
+                    future.set_exception(LinkError(str(frame.get("error") or "IRA-OS error")))
+                else:
+                    future.set_result(frame)
+            elif kind == "error":
+                logger.warning("IRA-OS reported an error: %s", str(frame.get("error"))[:200])
+        elif kind == "action":
+            asyncio.ensure_future(self._run_action(frame))
+
+    async def _run_action(self, frame: dict[str, Any]) -> None:
+        action_id = frame.get("id")
+        if not isinstance(action_id, str):
+            return
+        try:
+            ok, message = await asyncio.get_running_loop().run_in_executor(None, self.on_action, frame)
+        except Exception as exc:
+            logger.warning("Remote action failed (%s)", frame.get("capability"))
+            ok, message = False, f"Action failed: {exc}"
+        try:
+            await self._send({"type": "action_result", "id": action_id, "ok": bool(ok), "message": str(message)[:500]})
+        except Exception:
+            logger.info("Could not report action result; connection closed")

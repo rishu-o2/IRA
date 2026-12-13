@@ -62,6 +62,7 @@ declare global {
       onSpeechEvent: (callback: (event: DesktopSpeechEvent) => void) => () => void;
       onPushToTalk: (callback: () => void) => () => void;
       showWindow: () => Promise<void>;
+      agentKey?: () => string;
     };
     SpeechRecognition?: SpeechRecognitionConstructor;
     webkitAudioContext?: typeof AudioContext;
@@ -127,13 +128,16 @@ function cleanTextForSpeech(text: string): string {
 const ENABLE_BROWSER_SPEECH = false; // Feature flag for single voice engine migration
 
 function getBackendURL(): string {
-  const host = window.location.hostname;
- 
-  if (host && host !== "localhost") {
-    return `http://${host}:8766`;
-  }
- 
+  // The backend only listens on this machine; other devices go through IRA-OS.
   return "http://127.0.0.1:8766";
+}
+
+// Every request carries the key only the desktop app can read (see electron/preload.cjs).
+function backendFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const key = window.iraDesktop?.agentKey?.();
+  if (key) headers.set("X-IRA-Agent-Key", key);
+  return fetch(url, { ...init, headers });
 }
  
 function App() {
@@ -192,7 +196,7 @@ function App() {
     const stopPushToTalk = window.iraDesktop?.onPushToTalk?.(() => { void listenForPushToTalk(); });
     const refreshBrainStatus = async () => {
       try {
-        const response = await fetch(`${backendURLRef.current}/status`);
+        const response = await backendFetch(`${backendURLRef.current}/status`);
         if (response.ok) {
           const data = await response.json();
           setBrainStatus(data.brain || "offline");
@@ -286,7 +290,7 @@ function App() {
  
     const fetchInitialVirtualWorld = async () => {
       try {
-        const res = await fetch(`${backendURLRef.current}/virtual_world`);
+        const res = await backendFetch(`${backendURLRef.current}/virtual_world`);
         if (res.ok) {
           const data = await res.json();
           if (data.virtual_world_state) {
@@ -312,7 +316,7 @@ function App() {
     setVoiceStatus("LISTENING · SPEAK NOW");
     setStatus("VOICE ONLINE");
     try {
-      const response = await fetch(`${backendURLRef.current}/listen`, { method: "POST" });
+      const response = await backendFetch(`${backendURLRef.current}/listen`, { method: "POST" });
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
       const transcript = typeof data.text === "string" ? data.text.trim() : "";
@@ -349,7 +353,7 @@ function App() {
       }
 
       try {
-        const response = await fetch(`${backendURLRef.current}/listen`, {
+        const response = await backendFetch(`${backendURLRef.current}/listen`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -787,7 +791,7 @@ function App() {
     const requestURL = `${backendURLRef.current}${endpoint}`;
  
     try {
-      const response = await fetch(requestURL, {
+      const response = await backendFetch(requestURL, {
         method: "POST",
         headers: {
           "Content-Type": "application/json"
