@@ -7,8 +7,11 @@ from pathlib import Path
 ENV_PAIR_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*?)(?=(?:[A-Za-z_][A-Za-z0-9_]*=)|$)")
 
 
+ENV_PATH = Path(__file__).resolve().parents[1] / ".env"
+
+
 def load_env_file() -> None:
-    env_path = Path(__file__).resolve().parents[1] / ".env"
+    env_path = ENV_PATH
 
     if not env_path.exists():
         return
