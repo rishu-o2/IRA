@@ -95,7 +95,9 @@ function installWindowsStartupShortcut() {
   try {
     const startupDir = path.join(app.getPath("appData"), "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
     const frontendDir = path.resolve(__dirname, "..");
-    const nodePath = path.join(process.env.ProgramFiles || "C:\\Program Files", "nodejs", "npm.cmd");
+    // The node.exe that npm ran this app with (npm sets npm_node_execpath). Node is not always in
+    // Program Files, and a wrong path here meant IRA silently never started at login.
+    const nodeExe = process.env.npm_node_execpath;
     const startupFile = path.join(startupDir, "IRA.cmd");
     let command = "";
 
@@ -110,7 +112,9 @@ function installWindowsStartupShortcut() {
       command = [
         "@echo off",
         `cd /d "${frontendDir}"`,
-        `start "" /min "${nodePath}" run desktop -- --start-minimized`,
+        nodeExe && fs.existsSync(nodeExe)
+          ? `start "" /min "${nodeExe}" scripts\\desktop-start.js --start-minimized`
+          : `start "" /min cmd /c npm run desktop -- --start-minimized`,
         ""
       ].join("\r\n");
     }
@@ -294,10 +298,11 @@ app.whenReady().then(async () => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("ira:push-to-talk");
   });
   installWindowsStartupShortcut();
-  app.setLoginItemSettings({
-    openAtLogin: true,
-    args: ["--start-minimized"]
-  });
+  // Login starts IRA only through the Startup-folder IRA.cmd (npm run desktop), which also keeps
+  // the backend and the page server running. A second, direct "open at login" entry raced it:
+  // this window started alone, the full start then quit as a second instance and took the
+  // backend with it. Turning the setting off removes that entry.
+  app.setLoginItemSettings({ openAtLogin: false });
   await startBackend();
   createWindow();
   // startNativeSpeech(); // Disabled for single voice engine migration
