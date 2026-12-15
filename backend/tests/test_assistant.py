@@ -121,3 +121,26 @@ def test_open_app_refuses_non_allowlisted_name():
 def test_normalization_helper_remains_available():
     assistant, _ = assistant_for()
     assert assistant._normalize_command("hey ira, please open notepad please") == "open notepad"
+
+
+def test_open_app_opens_an_allowlisted_app(monkeypatch):
+    from ira import capabilities
+    opened = []
+    monkeypatch.setattr(capabilities.actions, "open_app", lambda name: opened.append(name) or f"Opened {name}.")
+    result = ActionExecutor("windows-laptop").execute(
+        [{"device": "windows-laptop", "capability": "open_app", "args": {"app_name": "File Explorer"}}])
+    assert opened == ["explorer"] and result == ["Opened explorer."]
+
+
+def test_open_app_refusal_comes_from_the_allowlist():
+    result = ActionExecutor("windows-laptop").execute(
+        [{"device": "windows-laptop", "capability": "open_app", "args": {"app_name": "cmd.exe /c whoami"}}])
+    assert result == ["Action refused: App is not in the known-apps allowlist"]
+
+
+def test_every_capability_handler_takes_the_arguments_it_advertises():
+    # IRA-OS sends back exactly the argument names in the schema; a handler with other
+    # parameter names fails every time ("unexpected keyword argument").
+    import inspect
+    for name, capability in CAPABILITIES.items():
+        assert list(inspect.signature(capability.handler).parameters) == list(capability.schema), name

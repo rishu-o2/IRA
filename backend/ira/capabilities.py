@@ -49,8 +49,9 @@ class Capability:
         return args
 
 
-def _open_app(name: str) -> str:
-    normalized = name.strip().casefold()
+def _open_app(app_name: str) -> str:
+    # The argument must be called app_name: that is the name IRA-OS is told and sends back.
+    normalized = app_name.strip().casefold()
     alias = APP_ALIASES.get(normalized)
     if not alias:
         raise ValueError("App is not in the known-apps allowlist")
