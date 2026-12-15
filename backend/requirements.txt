@@ -9,3 +9,4 @@ psutil>=5.9
 pycaw>=20240210; platform_system == "Windows"
 edge-tts>=7.0,<8
 comtypes>=1.4; platform_system == "Windows"
+pillow>=10
