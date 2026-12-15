@@ -60,7 +60,9 @@ async function startBackend() {
   console.log("[IRA] Starting backend on port 8766...");
   backendProcess = spawn(python, args, {
     cwd: backendDir,
-    stdio: "ignore",
+    // Show the backend's log (mic status, "Wake check" lines) in this terminal.
+    stdio: "inherit",
+    env: { ...process.env, PYTHONUNBUFFERED: "1" },
     windowsHide: true,
     shell: false,
   });
