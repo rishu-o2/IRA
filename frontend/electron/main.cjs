@@ -73,6 +73,8 @@ function findPythonExecutable() {
   const candidates = [
     process.env.IRA_PYTHON,
     process.env.PYTHON,
+    // The repo's own environment has the speech packages (faster-whisper, sounddevice, edge-tts).
+    path.resolve(__dirname, "..", "..", ".venv", "Scripts", "python.exe"),
     path.join(process.env.LOCALAPPDATA || "", "Python", "pythoncore-3.14-64", "python.exe"),
     "py",
     "python"

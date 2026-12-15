@@ -1,0 +1,229 @@
+"""IRA's voice: Microsoft Edge neural speech, one sentence at a time.
+
+Based on the "Mouth" in OpenUltron (Apache 2.0, https://github.com/codeWithNitish01/OpenUltron):
+the next sentence is synthesized while the current one plays, so long replies start at once and
+have no gaps; ``stop()`` cuts IRA off mid-word. Edge voices need internet; without it, or with
+``IRA_PRIVATE_VOICE=1``, IRA speaks with the offline Windows voice instead.
+
+Settings: ``IRA_VOICE`` (default ``en-IN-NeerjaNeural``), ``IRA_HINDI_VOICE`` (used for text in
+Devanagari, default ``hi-IN-SwaraNeural``), ``IRA_VOICE_RATE`` (default ``+0%``) and
+``IRA_VOICE_PITCH`` (default ``+0Hz``).
+"""
+from __future__ import annotations
+
+import asyncio
+import collections
+import io
+import logging
+import os
+import queue
+import re
+import threading
+import time
+from typing import Callable
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+SAMPLE_RATE = 24000
+_DEVANAGARI = re.compile("[ऀ-ॿ]")
+# A sentence ends at . ! ? … or the Hindi danda, followed by whitespace.
+_SENTENCE = re.compile(r"(.+?[.!?…।]+)(?:\s+|$)", re.S)
+_WORD = re.compile(r"[a-z0-9ऀ-ॿ']+", re.I)
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split a reply into sentences to speak one by one; text without an ending is kept."""
+    text = " ".join(text.split())
+    sentences, end = [], 0
+    for match in _SENTENCE.finditer(text):
+        sentences.append(match.group(1).strip())
+        end = match.end()
+    if text[end:].strip():
+        sentences.append(text[end:].strip())
+    merged: list[str] = []
+    for sentence in sentences:
+        # One-word pieces ("p.m. | now...") come from abbreviations; keep them with the one before.
+        if merged and len(sentence.split()) == 1:
+            merged[-1] = f"{merged[-1]} {sentence}"
+        else:
+            merged.append(sentence)
+    return [s for s in merged if _WORD.search(s)]
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in _WORD.findall(text.lower()) if len(w) > 2]
+
+
+def is_echo(heard: str, said: list[str]) -> bool:
+    """True when most of what the mic heard is words IRA itself just spoke."""
+    words, spoken = _words(heard), set(_words(" ".join(said)))
+    return len(words) >= 2 and sum(w in spoken for w in words) >= 0.7 * len(words)
+
+
+def edge_synth(text: str) -> tuple[np.ndarray, int]:
+    """Text -> (mono float32 audio, sample rate) from an Edge neural voice. Needs internet."""
+    import edge_tts
+    from faster_whisper.audio import decode_audio
+
+    voice = (os.getenv("IRA_HINDI_VOICE", "hi-IN-SwaraNeural") if _DEVANAGARI.search(text)
+             else os.getenv("IRA_VOICE", "en-IN-NeerjaNeural"))
+
+    async def grab() -> bytes:
+        data = bytearray()
+        communicate = edge_tts.Communicate(text, voice, rate=os.getenv("IRA_VOICE_RATE", "+0%"),
+                                           pitch=os.getenv("IRA_VOICE_PITCH", "+0Hz"))
+        async for chunk in communicate.stream():
+            if chunk["type"] == "audio":
+                data.extend(chunk["data"])
+        return bytes(data)
+
+    mp3 = asyncio.run(asyncio.wait_for(grab(), timeout=15))
+    if not mp3:
+        raise RuntimeError("Edge returned no audio")
+    return decode_audio(io.BytesIO(mp3), sampling_rate=SAMPLE_RATE), SAMPLE_RATE
+
+
+class SoundDevicePlayer:
+    """Plays audio on the default speakers; ``stop`` interrupts playback at once."""
+
+    def play(self, audio: np.ndarray, rate: int) -> None:
+        import sounddevice as sd
+        sd.play(audio, rate)
+        sd.wait()
+
+    def stop(self) -> None:
+        try:
+            import sounddevice as sd
+            sd.stop()
+        except Exception:
+            pass
+
+
+class OfflineVoice:
+    """The Windows SAPI voice (no internet), preferring a female voice as IRA always has."""
+
+    _FEMALE = ("zira", "hazel", "heera", "susan", "female", "woman")
+
+    def __init__(self) -> None:
+        self._voice = None
+
+    def speak(self, text: str, cancelled: Callable[[], bool]) -> None:
+        import comtypes.client
+        if self._voice is None:
+            self._voice = comtypes.client.CreateObject("SAPI.SpVoice")
+            voices = self._voice.GetVoices()
+            for i in range(voices.Count):
+                if any(name in voices.Item(i).GetDescription().lower() for name in self._FEMALE):
+                    self._voice.Voice = voices.Item(i)
+                    break
+        self._voice.Speak(text, 1)  # SVSFlagsAsync
+        while not cancelled() and not self._voice.WaitUntilDone(100):
+            pass
+
+    def stop(self) -> None:
+        if self._voice is not None:
+            try:
+                self._voice.Speak("", 3)  # SVSFlagsAsync | SVSFPurgeBeforeSpeak
+            except Exception:
+                pass
+
+
+class Mouth:
+    """Speaks sentences in order on its own threads."""
+
+    def __init__(self, synth: Callable[[str], tuple[np.ndarray, int]] | None = None,
+                 player: SoundDevicePlayer | None = None, offline: OfflineVoice | None = None,
+                 private: bool | None = None) -> None:
+        self.synth = synth or edge_synth
+        self.player = player or SoundDevicePlayer()
+        self.offline = offline or OfflineVoice()
+        self.private = os.getenv("IRA_PRIVATE_VOICE", "0") == "1" if private is None else private
+        self.gen = 0
+        self.busy = False
+        self.last_spoke = 0.0
+        self.said: collections.deque[tuple[float, str]] = collections.deque(maxlen=8)
+        self._todo: queue.Queue[tuple[int, str]] = queue.Queue()
+        self._ready: queue.Queue[tuple[int, str, tuple[np.ndarray, int] | None]] = queue.Queue()
+        self._pending = 0
+        self._lock = threading.Lock()
+        threading.Thread(target=self._synth_loop, daemon=True, name="ira-voice-synth").start()
+        threading.Thread(target=self._play_loop, daemon=True, name="ira-voice-play").start()
+
+    def say(self, text: str) -> None:
+        """Queue a reply; it is spoken sentence by sentence."""
+        for sentence in split_sentences(text):
+            with self._lock:
+                self._pending += 1
+            self._todo.put((self.gen, sentence))
+
+    def stop(self) -> None:
+        """Stop speaking now and drop everything queued."""
+        self.gen += 1
+        self.player.stop()
+        self.offline.stop()
+
+    @property
+    def speaking(self) -> bool:
+        with self._lock:
+            return self.busy or self._pending > 0
+
+    def wait(self, timeout: float = 120.0) -> bool:
+        """Block until everything queued has been spoken (or dropped). False on timeout."""
+        deadline = time.monotonic() + timeout
+        while self.speaking:
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def echo(self, heard: str) -> bool:
+        """True when the mic only caught IRA's own recent words (laptop mics have no echo cancelling)."""
+        now = time.time()
+        return is_echo(heard, [text for at, text in self.said if now - at < 20])
+
+    def _done(self) -> None:
+        with self._lock:
+            self._pending = max(0, self._pending - 1)
+
+    def _synth_loop(self) -> None:
+        while True:
+            gen, text = self._todo.get()
+            if gen != self.gen:
+                self._done()
+                continue
+            audio = None
+            if not self.private:
+                try:
+                    audio = self.synth(text)
+                except Exception as exc:
+                    logger.warning("Online voice failed (%s); using the offline voice", type(exc).__name__)
+            self._ready.put((gen, text, audio))
+
+    def _play_loop(self) -> None:
+        try:
+            import comtypes
+            comtypes.CoInitialize()  # the offline voice is a COM object used from this thread
+        except Exception:
+            pass
+        while True:
+            gen, text, audio = self._ready.get()
+            if gen != self.gen:
+                self._done()
+                continue
+            with self._lock:
+                self.busy = True
+                self._pending = max(0, self._pending - 1)
+            self.said.append((time.time(), text))
+            try:
+                if audio is not None:
+                    self.player.play(*audio)
+                else:
+                    self.offline.speak(text, lambda: gen != self.gen)
+            except Exception:
+                logger.warning("Speaking failed", exc_info=True)
+            finally:
+                with self._lock:
+                    self.busy = False
+                self.last_spoke = time.time()

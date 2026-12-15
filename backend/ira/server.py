@@ -27,6 +27,7 @@ class IRARequestHandler(BaseHTTPRequestHandler):
     pending_actions: dict[str, tuple[float, list[dict], list[dict]]] = {}
     pending_actions_lock = threading.Lock()
     agent_key: str | None = None
+    voice = None  # VoiceSession while the always-on listener runs
 
     @classmethod
     def _key(cls) -> str:
@@ -71,7 +72,8 @@ class IRARequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/health":
             if self._host_allowed():
-                self._send_json({"ok": True, "name": "IRA", "features": ["command", "voice", "face", "brain"]})
+                features = ["command", "voice", "face", "brain"] + (["wake_word"] if self.voice is not None else [])
+                self._send_json({"ok": True, "name": "IRA", "features": features})
             else:
                 self._send_json({"ok": False, "error": "Forbidden host"}, status=403)
             return
@@ -79,6 +81,13 @@ class IRARequestHandler(BaseHTTPRequestHandler):
             return
         if self.path == "/status":
             self._send_json({"brain": self.assistant.brain_client.status})
+            return
+
+        if self.path == "/voice":
+            if self.voice is None:
+                self._send_json({"ok": True, "state": "off"})
+            else:
+                self._send_json({"ok": True, **self.voice.snapshot()})
             return
 
         if self.path == "/virtual_world":
@@ -117,6 +126,10 @@ class IRARequestHandler(BaseHTTPRequestHandler):
 
         if self.path == "/execute":
             self._handle_execute()
+            return
+
+        if self.path in {"/speak", "/voice/wake", "/voice/stop", "/voice/listening"}:
+            self._handle_voice_control()
             return
 
         self._send_json({"ok": False, "error": "Not found"}, status=404)
@@ -187,6 +200,28 @@ class IRARequestHandler(BaseHTTPRequestHandler):
             }
         )
 
+    def _handle_voice_control(self) -> None:
+        try:
+            payload = self._read_json() if int(self.headers.get("Content-Length", "0") or 0) else {}
+        except (json.JSONDecodeError, ValueError):
+            self._send_json({"ok": False, "error": "Invalid JSON"}, status=400)
+            return
+        voice = self.voice
+        if voice is None:
+            self._send_json({"ok": False, "error": "The always-on voice is off"}, status=409)
+            return
+        if self.path == "/speak":
+            text = str(payload.get("text", "")).strip()[:4000]
+            if text:
+                voice.say(text)
+        elif self.path == "/voice/wake":
+            voice.ears.wake()
+        elif self.path == "/voice/stop":
+            voice.mouth.stop()
+        else:
+            voice.set_listening(payload.get("on") is not False)
+        self._send_json({"ok": True, **voice.snapshot()})
+
     def _handle_listen(self) -> None:
         from .voice import listen_for_command
         try:
@@ -245,10 +280,29 @@ def start_device_link(assistant: IRAAssistant):
     return link
 
 
+def start_voice(assistant: IRAAssistant):
+    """Start the always-on "IRA" listener and neural voice, unless IRA_WAKE_WORD=0."""
+    if os.getenv("IRA_WAKE_WORD", "1") == "0":
+        return None
+    try:
+        from .voice_loop import VoiceSession
+        session = VoiceSession(assistant)
+        session.start()
+    except Exception as exc:  # no mic or audio libraries: the UI still works with typing
+        print(f"Always-on voice is unavailable: {exc}")
+        return None
+    print('Always-on voice started: say "IRA" and then your command.')
+    return session
+
+
 def main() -> None:
+    import logging
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    logging.getLogger("ira.ears").setLevel(logging.INFO)  # mic and wake-word status, no transcripts
     IRARequestHandler._key()
     server = ThreadingHTTPServer((HOST, PORT), IRARequestHandler)
     link = start_device_link(IRARequestHandler.assistant)
+    IRARequestHandler.voice = start_voice(IRARequestHandler.assistant)
     
     print(f"IRA backend server listening on http://{HOST}:{PORT}")
     print("Frontend can use the unified backend routes: /health, /command, /face.")
@@ -260,6 +314,8 @@ def main() -> None:
     finally:
         if link is not None:
             link.stop()
+        if IRARequestHandler.voice is not None:
+            IRARequestHandler.voice.stop()
         server.server_close()
 
 

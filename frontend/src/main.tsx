@@ -127,6 +127,28 @@ function cleanTextForSpeech(text: string): string {
  
 const ENABLE_BROWSER_SPEECH = false; // Feature flag for single voice engine migration
 
+// The backend's always-on listener ("IRA" wake word) and neural voice; see backend/ira/voice_loop.py.
+type VoiceSnapshot = {
+  ok?: boolean;
+  state: "starting" | "idle" | "follow" | "hearing" | "thinking" | "speaking" | "paused" | "error" | "off";
+  heard?: string;
+  reply?: string;
+  listening?: boolean;
+  updated?: number;
+};
+
+const VOICE_STATE_LABELS: Record<VoiceSnapshot["state"], [string, string]> = {
+  starting: ["VOICE STARTING", "LOADING SPEECH MODELS"],
+  idle: ["IRA ONLINE", 'SAY "IRA" · OR CTRL+SHIFT+SPACE'],
+  follow: ["IRA ONLINE", "GO AHEAD · NO NEED TO SAY IRA"],
+  hearing: ["VOICE ONLINE", "LISTENING · SPEAK NOW"],
+  thinking: ["PROCESSING VOICE", "THINKING"],
+  speaking: ["IRA SPEAKING", "REPLYING · SAY STOP TO INTERRUPT"],
+  paused: ["IRA ONLINE", "MIC OFF · TYPE OR UNMUTE"],
+  error: ["CHECK MICROPHONE", "MICROPHONE ERROR · RETRYING"],
+  off: ["IRA ONLINE", "PUSH TO TALK · CTRL+SHIFT+SPACE"]
+};
+
 function getBackendURL(): string {
   // The backend only listens on this machine; other devices go through IRA-OS.
   return "http://127.0.0.1:8766";
@@ -184,6 +206,10 @@ function App() {
   const lastSpokeTimeRef = useRef(0);
   const isUsingBrowserSpeechRef = useRef(false);
   const backendVoiceLoopActiveRef = useRef(false);
+  const alwaysOnVoiceRef = useRef(false);
+  const [alwaysOnVoice, setAlwaysOnVoice] = useState(false);
+  const [micOn, setMicOn] = useState(true);
+  const lastVoiceUpdateRef = useRef(0);
  
   function setFaceStatus(value: string) {
     faceStatusRef.current = value;
@@ -207,6 +233,35 @@ function App() {
     };
     void refreshBrainStatus();
     const brainStatusTimer = window.setInterval(refreshBrainStatus, 1000);
+
+    const refreshVoice = async () => {
+      try {
+        const response = await backendFetch(`${backendURLRef.current}/voice`);
+        if (!response.ok) return;
+        const voice = (await response.json()) as VoiceSnapshot;
+        const on = voice.state !== "off";
+        alwaysOnVoiceRef.current = on;
+        setAlwaysOnVoice(on);
+        if (!on) return;
+        const [mainStatus, detail] = VOICE_STATE_LABELS[voice.state] ?? VOICE_STATE_LABELS.idle;
+        setStatus(mainStatus);
+        setVoiceStatus(detail);
+        setMicOn(voice.listening !== false);
+        isSpeakingRef.current = voice.state === "speaking";
+        setIsSpeaking(voice.state === "speaking");
+        setIsVoiceListening(voice.state === "hearing" || voice.state === "follow");
+        if (voice.updated && voice.updated !== lastVoiceUpdateRef.current) {
+          lastVoiceUpdateRef.current = voice.updated;
+          if (voice.heard) setLastHeard(voice.heard);
+          if (voice.reply) setAssistantReply(voice.reply);
+        }
+      } catch {
+        alwaysOnVoiceRef.current = false;
+        setAlwaysOnVoice(false);
+      }
+    };
+    void refreshVoice();
+    const voiceTimer = window.setInterval(refreshVoice, 400);
  
     const loadVoices = () => {
       setVoices(window.speechSynthesis.getVoices());
@@ -261,6 +316,7 @@ function App() {
       stopNativeSpeechEvents?.();
       stopPushToTalk?.();
       window.clearInterval(brainStatusTimer);
+      window.clearInterval(voiceTimer);
       window.speechSynthesis.removeEventListener("voiceschanged", loadVoices);
       window.speechSynthesis.cancel();
       micStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -309,7 +365,35 @@ function App() {
     setVoiceStatus("PUSH TO TALK · CTRL+SHIFT+SPACE");
   }, []);
 
+  async function voiceControl(endpoint: string, body?: object) {
+    const response = await backendFetch(`${backendURLRef.current}${endpoint}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {})
+    });
+    if (!response.ok) throw new Error(`${endpoint} returned ${response.status}`);
+    return (await response.json()) as VoiceSnapshot;
+  }
+
+  async function toggleMic() {
+    try {
+      const voice = await voiceControl("/voice/listening", { on: !micOn });
+      setMicOn(voice.listening !== false);
+    } catch {
+      setVoiceStatus("VOICE INPUT UNAVAILABLE");
+    }
+  }
+
   async function listenForPushToTalk() {
+    if (alwaysOnVoiceRef.current) {
+      // The always-on listener owns the mic: tell it to listen now, without the wake word.
+      try {
+        await voiceControl("/voice/wake");
+      } catch {
+        setVoiceStatus("VOICE INPUT UNAVAILABLE");
+      }
+      return;
+    }
     if (pushToTalkActiveRef.current || isSpeakingRef.current) return;
     pushToTalkActiveRef.current = true;
     setIsVoiceListening(true);
@@ -497,7 +581,30 @@ function App() {
     setIsFaceScanning(false);
   }
  
-  function speak(text: string): Promise<void> {
+  async function speak(text: string): Promise<void> {
+    if (alwaysOnVoiceRef.current) {
+      const spokenText = cleanTextForSpeech(text);
+      if (!spokenText) return;
+      try {
+        await voiceControl("/speak", { text: spokenText });
+        // Wait until IRA has finished, so actions and follow-up speech come after the reply.
+        const started = Date.now();
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        while (Date.now() - started < 120000) {
+          const response = await backendFetch(`${backendURLRef.current}/voice`);
+          const voice = (await response.json()) as VoiceSnapshot;
+          if (voice.state !== "speaking") break;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        return;
+      } catch {
+        // fall back to the browser voice below
+      }
+    }
+    return speakInBrowser(text);
+  }
+
+  function speakInBrowser(text: string): Promise<void> {
     return new Promise((resolve) => {
     // Stop any active recognition and pending restart before speaking
     recognitionRef.current?.stop();
@@ -1059,9 +1166,14 @@ function App() {
           onChange={(event) => setTypedCommand(event.target.value)}
         />
         <button type="submit">Send</button>
-        <button type="button" onClick={() => void listenForPushToTalk()} disabled={isVoiceListening}>
+        <button type="button" onClick={() => void listenForPushToTalk()} disabled={isVoiceListening && !alwaysOnVoice}>
           {isVoiceListening ? "Listening…" : "Push to talk"}
         </button>
+        {alwaysOnVoice ? (
+          <button type="button" onClick={() => void toggleMic()} aria-pressed={!micOn}>
+            {micOn ? "Mute mic" : "Unmute mic"}
+          </button>
+        ) : null}
       </form>
 
       <button 
