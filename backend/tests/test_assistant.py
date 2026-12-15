@@ -27,11 +27,11 @@ def assistant_for(frame=None, error=None, confirm=None):
     return IRAAssistant(brain_client=brain, action_executor=executor), brain
 
 
-def test_every_user_message_is_forwarded_without_local_routing():
+def test_requests_that_are_not_instant_commands_go_to_the_brain():
     assistant, brain = assistant_for()
-    response = assistant.handle("please set the volume to 30")
+    response = assistant.handle("please set the music volume to 30 and play something calm")
     assert response.text == "Brain reply"
-    assert brain.messages == ["please set the volume to 30"]
+    assert brain.messages == ["please set the music volume to 30 and play something calm"]
     assert brain.capabilities == list(CAPABILITIES)
 
 
