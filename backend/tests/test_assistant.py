@@ -144,3 +144,14 @@ def test_every_capability_handler_takes_the_arguments_it_advertises():
     import inspect
     for name, capability in CAPABILITIES.items():
         assert list(inspect.signature(capability.handler).parameters) == list(capability.schema), name
+
+
+def test_announce_speaks_through_the_voice_session(monkeypatch):
+    from ira import capabilities
+    said = []
+    monkeypatch.setattr(capabilities, "_announcer", said.append)
+    result = ActionExecutor("windows-laptop").execute(
+        [{"device": "windows-laptop", "capability": "announce", "args": {"text": "Reminder:   call mum"}}])
+    assert said == ["Reminder: call mum"] and result == ["Said it out loud on the laptop."]
+    assert any(c["name"] == "announce" and c["args"] == {"text": {"type": "string"}}
+               for c in capabilities.brain_capabilities())

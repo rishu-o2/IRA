@@ -154,6 +154,26 @@ def _battery_status() -> str:
     return actions.get_battery_status()
 
 
+# Speaks a message out loud. The voice session sets this to its own voice when it starts;
+# without it, the offline Windows voice is used.
+_announcer: Callable[[str], None] | None = None
+
+
+def set_announcer(speak: Callable[[str], None] | None) -> None:
+    global _announcer
+    _announcer = speak
+
+
+def _announce(text: str) -> str:
+    text = " ".join(text.split())[:500]
+    if _announcer is not None:
+        _announcer(text)
+    else:
+        from .mouth import OfflineVoice
+        OfflineVoice().speak(text, lambda: False)
+    return "Said it out loud on the laptop."
+
+
 def _lock_screen() -> str:
     return actions.lock_screen()
 
@@ -183,6 +203,7 @@ CAPABILITIES: dict[str, Capability] = {
     "media_previous": Capability(_media_previous, {}),
     "set_brightness": Capability(_set_brightness, {"level": int}, {"level": (0, 100)}),
     "battery_status": Capability(_battery_status, {}),
+    "announce": Capability(_announce, {"text": str}),
     "lock_screen": Capability(_lock_screen, {}),
     "media_play_pause": Capability(_media_play_pause, {}),
     "list_running_apps": Capability(_list_running_apps, {}),
@@ -277,6 +298,7 @@ DESCRIPTIONS = {
     "media_previous": "Go back to the previous track",
     "set_brightness": "Set the laptop screen's brightness in percent",
     "battery_status": "Tell the laptop's battery level and whether it is charging",
+    "announce": "Say a short message out loud on the laptop (reminders use this)",
     "lock_screen": "Lock the laptop",
     "media_play_pause": "Play or pause the current media",
     "list_running_apps": "List the apps running on the laptop",
