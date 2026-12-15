@@ -117,6 +117,14 @@ class FakeVoice:
     def set_listening(self, on):
         self.listening = on
 
+    def learn_voice(self):
+        self.learning = True
+        return True
+
+    def forget_voice(self):
+        self.forgot = True
+        return True
+
     def snapshot(self):
         return {"state": "idle", "heard": "", "reply": "", "listening": self.listening}
 
@@ -141,6 +149,9 @@ def test_voice_routes_control_the_listener(running, monkeypatch):
     status, _, body = call(port, "POST", "/voice/listening", headers=headers, body={"on": False})
     assert status == 200 and json.loads(body)["listening"] is False
     assert voice.spoken == ["Hello there."] and voice.wakes == 1 and voice.stops == 1
+    call(port, "POST", "/voice/id/learn", headers=headers)
+    call(port, "POST", "/voice/id/forget", headers=headers)
+    assert voice.learning and voice.forgot
     assert b"wake_word" in call(port, "GET", "/health")[2]
 
 

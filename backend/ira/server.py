@@ -128,7 +128,8 @@ class IRARequestHandler(BaseHTTPRequestHandler):
             self._handle_execute()
             return
 
-        if self.path in {"/speak", "/voice/wake", "/voice/stop", "/voice/listening"}:
+        if self.path in {"/speak", "/voice/wake", "/voice/stop", "/voice/listening", "/voice/id/learn",
+                         "/voice/id/forget"}:
             self._handle_voice_control()
             return
 
@@ -218,6 +219,10 @@ class IRARequestHandler(BaseHTTPRequestHandler):
             voice.ears.wake()
         elif self.path == "/voice/stop":
             voice.mouth.stop()
+        elif self.path == "/voice/id/learn":
+            voice.learn_voice()
+        elif self.path == "/voice/id/forget":
+            voice.forget_voice()
         else:
             voice.set_listening(payload.get("on") is not False)
         self._send_json({"ok": True, **voice.snapshot()})

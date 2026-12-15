@@ -227,3 +227,64 @@ def test_microphone_errors_are_retried(monkeypatch):
     monkeypatch.setattr(ears_module.time, "sleep", lambda seconds: None)
     ears.run()
     assert len(attempts) == 2 and "error" in states
+
+
+# -- voice ID in the listening loop ------------------------------------------------------------
+
+
+class FakeVoiceID:
+    def __init__(self, owner=True):
+        self.owner = owner
+        self.checks = []
+
+    def is_owner(self, audio, allow_short=False):
+        self.checks.append(allow_short)
+        return self.owner
+
+
+def test_someone_else_saying_ira_is_ignored():
+    vid = FakeVoiceID(owner=False)
+    r = run_ears([("quiet", 10), ("loud", 25), ("quiet", 20)], wake_texts=["IRA open"], stt_texts=["IRA, open Chrome."],
+                 setup=lambda ears, mic, mouth: setattr(ears, "voice_id", vid))
+    assert r.commands == [] and r.stt.calls == [] and r.mouth.stops == 0  # not even an interruption
+    assert vid.checks == [True]  # the wake burst is short, so only a clear mismatch stops it
+
+
+def test_the_owner_is_checked_on_the_whole_command():
+    vid = FakeVoiceID(owner=True)
+    r = run_ears([("quiet", 10), ("loud", 25), ("quiet", 20)], wake_texts=["IRA open"], stt_texts=["IRA, open Chrome."],
+                 setup=lambda ears, mic, mouth: setattr(ears, "voice_id", vid))
+    assert r.commands == ["open Chrome."] and vid.checks == [True, False]
+
+
+def test_a_yes_from_another_voice_counts_as_no_answer():
+    mouth = FakeMouth()
+    answers = []
+    ears = Ears(mouth, lambda text: None, models=(FakeWhisper(), FakeWhisper("Yes.")), voice_id=FakeVoiceID(owner=False))
+    mic = ScriptedMic(ears, [("quiet", 10), ("loud", 8), ("quiet", 20)])
+    ears.open_stream = lambda: mic
+    asker = threading.Thread(target=lambda: answers.append(ears.ask("Send it?", timeout=1)))
+    asker.start()
+    while ears._answers is None:
+        time.sleep(0.01)
+    ears.run()
+    asker.join(2)
+    assert answers == [None]
+
+
+def test_voice_setup_hears_any_voice_and_keeps_the_audio():
+    mouth = FakeMouth()
+    got = []
+    ears = Ears(mouth, lambda text: None, models=(FakeWhisper(), FakeWhisper("IRA, what's the weather like today?")),
+                voice_id=FakeVoiceID(owner=False))
+    ears.enrolling = True
+    mic = ScriptedMic(ears, [("quiet", 10), ("loud", 20), ("quiet", 20)])
+    ears.open_stream = lambda: mic
+    asker = threading.Thread(target=lambda: got.append(ears.ask_clip("Please read sentence 1.", timeout=1)))
+    asker.start()
+    while ears._answers is None:
+        time.sleep(0.01)
+    ears.run()
+    asker.join(2)
+    heard, audio = got[0]
+    assert heard == "what's the weather like today?" and audio is not None and len(audio) > 16000

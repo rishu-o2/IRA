@@ -5,6 +5,7 @@ IRA is the Windows device agent for IRA-OS. It captures push-to-talk speech, sen
 ## What works
 
 - Hands-free: say **"IRA"** and then your command, in one breath ("IRA, open Chrome") or after a pause. For 8 seconds after IRA answers you can keep talking without the wake word. Say **"stop"** (or "bas", "ruko", "chup") to cut IRA off, or "IRA" to interrupt it with a new question.
+- **Voice ID: only your voice.** Click **Learn my voice** (or say "IRA, learn my voice") and read the three sentences shown on screen. After that IRA ignores every other voice: the TV, a video, a guest and its own speakers. A spoken "yes" to a risky action also has to be your voice. Say "forget my voice" or click **Forget my voice** to turn it off. The voiceprint is a small file in `%APPDATA%\IRA\voiceid`, made by a local model (WeSpeaker ResNet34, downloaded once, 26 MB, checked against a fixed SHA-256), and never leaves the laptop. If the check itself breaks after your voice is learned, IRA ignores voices rather than letting everyone in.
 - Push-to-talk with **Ctrl+Shift+Space** in Electron or the **Push to talk** button still works, and **Mute mic** turns the always-on listener off.
 - A natural Microsoft Edge neural voice (Indian English by default, Hindi for Devanagari text). Replies are spoken sentence by sentence, the next one prepared while the current one plays. Without internet IRA uses the offline Windows voice.
 - Local Faster-Whisper transcription: the wake word and speech never leave the laptop.
@@ -46,6 +47,8 @@ The Electron app starts the backend with the repo's `.venv` when it exists (set 
 | `IRA_VOICE` | `en-IN-NeerjaNeural` | Edge voice (`edge-tts --list-voices` shows them all) |
 | `IRA_HINDI_VOICE` | `hi-IN-SwaraNeural` | Voice for text in Devanagari |
 | `IRA_VOICE_RATE` / `IRA_VOICE_PITCH` | `+0%` / `+0Hz` | Speed and pitch of the voice |
+| `IRA_VOICE_ID_THRESHOLD` | `0.3` | How close a voice must be to yours (your voice usually scores 0.35-0.55, others about 0.1); the log shows each `Voice ID score` |
+| `IRA_VOICEID_DIR` | `%APPDATA%\IRA\voiceid` | Where the voiceprint and the model are kept |
 | `IRA_PRIVATE_VOICE` | `0` | `1` always uses the offline Windows voice, so reply text is never sent to Microsoft |
 
 The Edge voice sends the text of each reply to Microsoft's speech service to turn it into audio; nothing you say is sent. The wake word is checked by a small local Whisper model, so it works best said clearly at the start ("IRA, ..." or "Hey IRA, ..."). The log shows a `Wake check` line for every burst of sound.
@@ -66,4 +69,4 @@ The local HTTP server on port 8766 accepts only requests that carry the `X-IRA-A
 
 ## Credits
 
-The always-on listener (`backend/ira/ears.py`) and the sentence-by-sentence voice (`backend/ira/mouth.py`) are adapted from [OpenUltron](https://github.com/codeWithNitish01/OpenUltron) by codeWithNitish01, used under the Apache License 2.0.
+The always-on listener (`backend/ira/ears.py`) and the sentence-by-sentence voice (`backend/ira/mouth.py`) are adapted from [OpenUltron](https://github.com/codeWithNitish01/OpenUltron) by codeWithNitish01, used under the Apache License 2.0. Voice ID (`backend/ira/voice_id.py`) is adapted from the same project and uses the [WeSpeaker](https://github.com/wenet-e2e/wespeaker) ResNet34 speaker model trained on VoxCeleb ([model](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM), CC BY 4.0).

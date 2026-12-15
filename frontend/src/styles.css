@@ -526,3 +526,14 @@ body::before {
   }
 }
 
+/* Voice setup: the sentence to read stands out from the rest of the status. */
+.voice-enroll {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 1.05rem;
+}
+
+.voice-enroll strong {
+  font-size: 1.25rem;
+}

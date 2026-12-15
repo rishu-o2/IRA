@@ -129,7 +129,7 @@ class Ears:
                  set_state: Callable[[str], None] = lambda state: None,
                  on_heard: Callable[[str], None] = lambda text: None,
                  models: tuple[Transcriber, Transcriber] | None = None,
-                 open_stream: Callable[[], Any] | None = None) -> None:
+                 open_stream: Callable[[], Any] | None = None, voice_id: Any = None) -> None:
         self.mouth = mouth
         self.on_command = on_command
         self.set_state = set_state
@@ -142,7 +142,9 @@ class Ears:
         self.conversing = False   # True = follow-up questions need no wake word
         self.running = True
         self.manual_wake = threading.Event()  # push-to-talk: listen now, no wake word
-        self._answers: queue.Queue[str | None] | None = None
+        self.voice_id = voice_id  # VoiceID: only the owner's voice counts once it has been learned
+        self.enrolling = False     # learning the voice: take any voice, and keep the audio
+        self._answers: queue.Queue[tuple[str | None, np.ndarray | None]] | None = None
         self._clock = time.time
 
     # -- public -----------------------------------------------------------------------------
@@ -158,7 +160,11 @@ class Ears:
 
     def ask(self, question: str, timeout: float = 8.0) -> str | None:
         """Say ``question`` and return the owner's spoken answer (no wake word), or None."""
-        answers: queue.Queue[str | None] = queue.Queue()
+        return self.ask_clip(question, timeout)[0]
+
+    def ask_clip(self, question: str, timeout: float = 8.0) -> tuple[str | None, np.ndarray | None]:
+        """Like ``ask``, but also return the recorded audio of the answer."""
+        answers: queue.Queue[tuple[str | None, np.ndarray | None]] = queue.Queue()
         self._answers = answers
         try:
             self.mouth.say(question)
@@ -166,9 +172,17 @@ class Ears:
             try:
                 return answers.get(timeout=timeout + 20)  # +20: time to finish a long answer
             except queue.Empty:
-                return None
+                return None, None
         finally:
             self._answers = None
+
+    def _is_owner(self, audio: np.ndarray, allow_short: bool = False) -> bool:
+        if self.voice_id is None or self.enrolling:
+            return True
+        if self.voice_id.is_owner(audio, allow_short=allow_short):
+            return True
+        logger.info("Ignored: not the owner's voice")
+        return False
 
     # -- the listening loop ------------------------------------------------------------------
 
@@ -249,7 +263,9 @@ class Ears:
                 pre.clear()
                 audio = np.concatenate(frames).astype(np.float32) / 32768.0
                 audio = np.concatenate([audio, np.zeros(SAMPLE_RATE // 4, np.float32)])  # clipped endings
-                if self._is_wake(wake, audio, peak, noise):
+                # The wake burst is short, so it only has to not be clearly someone else;
+                # the whole command is checked again once it has been heard.
+                if self._is_wake(wake, audio, peak, noise) and self._is_owner(audio, allow_short=True):
                     self.mouth.stop()
                     self.set_state("hearing")
                     self._hear(stream, stt, frames, noise, wake_word=True)
@@ -290,7 +306,9 @@ class Ears:
         logger.debug("Heard: %s", text[:200])
         answers = self._answers
         if answers is not None:  # IRA asked a question; this is the answer
-            answers.put(text or None)
+            # A "yes" from the TV or a guest is no answer: it cancels, like silence.
+            answers.put((text or None, audio) if self._is_owner(audio) else (None, None))
+            self.set_state("idle")
             return
         if not text or is_hallucination(text):
             if wake_word:  # "IRA" on its own: ask what they want, then listen without the wake word
@@ -302,9 +320,12 @@ class Ears:
             logger.info("Ignored: IRA's own voice")
             self.set_state("idle")
             return
-        if is_stop(text):
+        if is_stop(text) and self._is_owner(audio, allow_short=True):
             self.mouth.stop()
             self.conversing = False
+            self.set_state("idle")
+            return
+        if not self._is_owner(audio):
             self.set_state("idle")
             return
         self.conversing = True
