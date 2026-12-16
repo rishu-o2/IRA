@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, globalShortcut } = require("electron");
+const { app, BrowserWindow, ipcMain, session, globalShortcut, Menu, screen } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
@@ -267,6 +267,104 @@ function createWindow() {
   });
 }
 
+// -- floating orb ------------------------------------------------------------------------
+// A small always-on-top circle showing what IRA is doing (adapted from OpenUltron's desktop
+// widget, Apache 2.0). Click: open IRA. Drag: move it (the spot is remembered). Right-click: menu.
+// IRA_ORB=0 turns it off.
+const ORB_SIZE = 96;
+let orbWindow = null;
+let orbDrag = null;
+const orbSettingsFile = () => path.join(app.getPath("userData"), "orb.json");
+
+function readOrbSettings() {
+  try { return JSON.parse(fs.readFileSync(orbSettingsFile(), "utf8")); } catch { return {}; }
+}
+
+function saveOrbSettings(change) {
+  try { fs.writeFileSync(orbSettingsFile(), JSON.stringify({ ...readOrbSettings(), ...change })); } catch {}
+}
+
+function orbStartPosition() {
+  const saved = readOrbSettings();
+  const onScreen = screen.getAllDisplays().some(({ workArea: a }) =>
+    saved.x >= a.x && saved.y >= a.y && saved.x + ORB_SIZE <= a.x + a.width && saved.y + ORB_SIZE <= a.y + a.height);
+  if (onScreen) return { x: saved.x, y: saved.y };
+  const area = screen.getPrimaryDisplay().workArea;  // bottom right, above the taskbar
+  return { x: area.x + area.width - ORB_SIZE - 24, y: area.y + area.height - ORB_SIZE - 24 };
+}
+
+function createOrbWindow() {
+  if (process.env.IRA_ORB === "0" || orbWindow) return;
+  const { x, y } = orbStartPosition();
+  orbWindow = new BrowserWindow({
+    x, y, width: ORB_SIZE, height: ORB_SIZE, frame: false, transparent: true, resizable: false,
+    alwaysOnTop: true, skipTaskbar: true, focusable: false, hasShadow: false, show: false,
+    backgroundColor: "#00000000", title: "IRA orb",
+    webPreferences: { preload: path.join(__dirname, "orb-preload.cjs"), contextIsolation: true, nodeIntegration: false }
+  });
+  orbWindow.setAlwaysOnTop(true, "floating");
+  orbWindow.loadFile(path.join(__dirname, "orb.html"));
+  orbWindow.once("ready-to-show", () => orbWindow && orbWindow.showInactive());
+  orbWindow.on("closed", () => { orbWindow = null; });
+}
+
+function readAgentKey() {
+  const file = process.env.IRA_AGENT_KEY_FILE || path.join(process.env.APPDATA || "", "IRA", "agent.key");
+  try { return fs.readFileSync(file, "utf8").trim(); } catch { return ""; }
+}
+
+function backendRequest(method, route, body) {
+  return new Promise((resolve) => {
+    const key = readAgentKey();
+    const data = body ? JSON.stringify(body) : "";
+    const request = http.request({ host: "127.0.0.1", port: 8766, path: route, method, timeout: 3000,
+      headers: { "X-IRA-Agent-Key": key, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } },
+    (response) => {
+      let text = "";
+      response.on("data", (chunk) => { text += chunk; });
+      response.on("end", () => { try { resolve(JSON.parse(text)); } catch { resolve(null); } });
+    });
+    request.on("error", () => resolve(null));
+    request.on("timeout", () => { request.destroy(); resolve(null); });
+    request.end(data);
+  });
+}
+
+function setupOrbEvents() {
+  ipcMain.on("orb:open", () => showMainWindow());
+  // Only the orb window may ask for the key.
+  ipcMain.handle("orb:agent-key", (event) => (orbWindow && event.sender === orbWindow.webContents ? readAgentKey() : ""));
+  ipcMain.on("orb:drag-start", (_event, x, y) => {
+    if (!orbWindow) return;
+    const [wx, wy] = orbWindow.getPosition();
+    orbDrag = { dx: x - wx, dy: y - wy };
+  });
+  ipcMain.on("orb:drag-to", (_event, x, y) => {
+    if (orbWindow && orbDrag) orbWindow.setBounds({ x: Math.round(x - orbDrag.dx), y: Math.round(y - orbDrag.dy), width: ORB_SIZE, height: ORB_SIZE });
+  });
+  ipcMain.on("orb:drag-end", () => {
+    orbDrag = null;
+    if (!orbWindow) return;
+    const [x, y] = orbWindow.getPosition();
+    saveOrbSettings({ x, y });
+  });
+  ipcMain.on("orb:menu", async () => {
+    if (!orbWindow) return;
+    const voice = await backendRequest("GET", "/voice");
+    const voiceOn = voice && voice.state && voice.state !== "off";
+    const listening = voice && voice.listening !== false;
+    Menu.buildFromTemplate([
+      { label: "Open IRA", click: () => showMainWindow() },
+      { label: "Listen now (push to talk)", enabled: Boolean(voiceOn), click: () => backendRequest("POST", "/voice/wake", {}) },
+      { label: listening ? "Mute mic" : "Unmute mic", enabled: Boolean(voiceOn),
+        click: () => backendRequest("POST", "/voice/listening", { on: !listening }) },
+      { type: "separator" },
+      { label: "Hide orb until IRA restarts", click: () => orbWindow && orbWindow.close() },
+      { label: "Quit IRA", click: () => { app.isQuitting = true; app.quit(); } }
+    ]).popup({ window: orbWindow });
+  });
+}
+
 function showMainWindow() {
   if (!mainWindow) {
     createWindow();
@@ -305,6 +403,8 @@ app.whenReady().then(async () => {
   app.setLoginItemSettings({ openAtLogin: false });
   await startBackend();
   createWindow();
+  setupOrbEvents();
+  createOrbWindow();
   // startNativeSpeech(); // Disabled for single voice engine migration
 
   app.on("activate", () => {
