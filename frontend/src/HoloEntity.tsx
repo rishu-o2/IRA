@@ -1,9 +1,12 @@
 import React, { useEffect, useRef } from "react";
 import * as THREE from "three";
+import { buildFace, buildHair, type Part } from "./HoloFace";
 
 // IRA as a holographic being, made of light:
-// - a face formed by a living cloud of particles (eyes that blink, brows, nose, lips whose mouth
-//   opens with IRA's real voice), turning gently towards the mouse;
+// - a sculpted female face formed by a living cloud of particles (almond eyes that blink and look
+//   around, lashes, brows, nose, full lips and a jaw that open with IRA's real voice) and flowing
+//   hair made of light strands; she looks around on her own, nods while speaking and turns towards
+//   the mouse;
 // - when she thinks, the particles scatter into a swirling storm and gather back into her face;
 // - Iron Man style rings and arcs rotating around her;
 // - a circular waveform driven by her real voice when she speaks and by the mic when she listens;
@@ -37,66 +40,6 @@ function glowSprite(): THREE.Texture {
   return new THREE.CanvasTexture(canvas);
 }
 
-// -- the face, as points -------------------------------------------------------------------------
-
-type Part = "skin" | "eyeL" | "eyeR" | "brow" | "nose" | "upperLip" | "lowerLip";
-const HEAD = new THREE.Vector3(1.0, 1.28, 1.02);  // ellipsoid radii
-
-function onHead(x: number, y: number): number {
-  // z of the front of the head at (x, y), slightly flattened face
-  const k = 1 - (x / HEAD.x) ** 2 - (y / HEAD.y) ** 2;
-  return k > 0 ? HEAD.z * Math.sqrt(k) * (1 - 0.08 * Math.max(0, 1 - Math.abs(x) * 2)) : 0;
-}
-
-function buildFace() {
-  const points: number[] = [], parts: Part[] = [], weight: number[] = [];
-  const add = (x: number, y: number, z: number, part: Part, w = 1) => { points.push(x, y, z); parts.push(part); weight.push(w); };
-  const rand = (a: number, b: number) => a + Math.random() * (b - a);
-  // skin: the whole head, denser in front where the face is
-  for (let i = 0; i < 2300; i++) {
-    const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = Math.sqrt(1 - u * u);
-    let x = r * Math.cos(a), y = u, z = r * Math.sin(a);
-    if (z < -0.2 && Math.random() < 0.55) z = -z;  // favour the front
-    // leave the eyes and mouth open so the features read
-    const fx = x * HEAD.x, fy = y * HEAD.y, fz = z * HEAD.z;
-    const inEye = fz > 0.6 && Math.hypot(Math.abs(fx) - 0.36, fy - 0.2) < 0.15;
-    const inMouth = fz > 0.6 && Math.abs(fx) < 0.3 && Math.abs(fy + 0.5) < 0.09;
-    if (inEye || inMouth) continue;
-    add(fx, fy, fz, "skin", fz > 0.5 ? 1 : 0.55);
-  }
-  // eyes: a ring and an iris each
-  for (const [side, part] of [[-1, "eyeL"], [1, "eyeR"]] as const) {
-    const cx = side * 0.36, cy = 0.2, cz = onHead(cx, cy) + 0.02;
-    for (let i = 0; i < 46; i++) {
-      const a = (i / 46) * Math.PI * 2;
-      add(cx + Math.cos(a) * 0.15, cy + Math.sin(a) * 0.075, cz, part, 1.4);
-    }
-    for (let i = 0; i < 18; i++) {
-      const a = Math.random() * Math.PI * 2, r = Math.random() * 0.045;
-      add(cx + Math.cos(a) * r, cy + Math.sin(a) * r, cz + 0.02, part, 2.2);
-    }
-    for (let i = 0; i < 26; i++) {  // brow
-      const t = i / 25, bx = cx + (t - 0.5) * 0.36, by = cy + 0.19 + Math.sin(t * Math.PI) * 0.05;
-      add(bx, by, onHead(bx, by) + 0.02, "brow", 1.3);
-    }
-  }
-  for (let i = 0; i < 34; i++) {  // nose: a ridge and a soft base
-    const t = i / 33, ny = 0.12 - t * 0.36;
-    add(rand(-0.015, 0.015), ny, onHead(0, ny) + 0.05 + t * 0.12, "nose", 1.3);
-  }
-  for (let i = 0; i < 20; i++) {
-    const a = Math.PI * (0.1 + 0.8 * (i / 19)), nx = Math.cos(a) * 0.12, ny = -0.26 - Math.sin(a) * 0.02;
-    add(nx, ny, onHead(nx, ny) + 0.12, "nose", 1.2);
-  }
-  for (let i = 0; i < 54; i++) {  // lips
-    const t = i / 53, mx = (t - 0.5) * 0.56, curve = Math.sin(t * Math.PI);
-    const up = -0.47 + curve * 0.035, down = -0.52 - curve * 0.035;
-    add(mx, up, onHead(mx, up) + 0.03, "upperLip", 1.5);
-    add(mx, down, onHead(mx, down) + 0.03, "lowerLip", 1.5);
-  }
-  return { base: new Float32Array(points), parts, weight };
-}
-
 export function HoloEntity({ state, levels }: { state: EntityState; levels: React.MutableRefObject<Levels> }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef<EntityState>(state);
@@ -107,8 +50,8 @@ export function HoloEntity({ state, levels }: { state: EntityState; levels: Reac
     if (!mount) return;
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
-    camera.position.set(0, 0.25, 10.5);
-    camera.lookAt(0, -0.15, 0);
+    camera.position.set(0, 0.1, 10.6);
+    camera.lookAt(0, -0.2, 0);
     const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     mount.appendChild(renderer.domElement);
@@ -119,8 +62,10 @@ export function HoloEntity({ state, levels }: { state: EntityState; levels: Reac
     const track = <M extends THREE.Material & { color: THREE.Color }>(m: M) => { materials.push(m); return m; };
 
     // -- the face ---------------------------------------------------------------------------
+    const HEAD_SCALE = 1.22;
     const head = new THREE.Group();
-    head.position.y = 0.15;
+    head.position.y = 0.12;
+    head.scale.setScalar(HEAD_SCALE);
     scene.add(head);
     const face = buildFace();
     const count = face.parts.length;
@@ -128,21 +73,51 @@ export function HoloEntity({ state, levels }: { state: EntityState; levels: Reac
     const faceGeometry = new THREE.BufferGeometry();
     faceGeometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     const shade = new Float32Array(count * 3);
-    face.weight.forEach((w, i) => shade.fill(Math.min(1, 0.45 * w), i * 3, i * 3 + 3));
-    faceGeometry.setAttribute("color", new THREE.BufferAttribute(shade, 3));
-    const faceMaterial = track(new THREE.PointsMaterial({ ...additive(1), size: 0.055, map: sprite, vertexColors: true }));
+    const baseShade = new Float32Array(count).map((_, i) => Math.min(1, 0.55 * face.weight[i]));
+    baseShade.forEach((w, i) => shade.fill(w, i * 3, i * 3 + 3));
+    const shadeAttr = new THREE.BufferAttribute(shade, 3);
+    faceGeometry.setAttribute("color", shadeAttr);
+    const faceMaterial = track(new THREE.PointsMaterial({ ...additive(1), size: 0.04, map: sprite, vertexColors: true }));
     head.add(new THREE.Points(faceGeometry, faceMaterial));
+    const isEye = (p: Part) => p === "irisL" || p === "irisR";
+    const eyeSide = (p: Part) => (p.endsWith("L") ? -1 : 1);
+
+    // hair: strands of light, drawn as flowing particles with a faint line through each
+    const hairStrands = buildHair();
+    const perStrand = hairStrands[0].length / 3;
+    const hairBase = new Float32Array(hairStrands.length * perStrand * 3);
+    hairStrands.forEach((strand, i) => hairBase.set(strand, i * perStrand * 3));
+    const hairPositions = new Float32Array(hairBase);
+    const hairGeometry = new THREE.BufferGeometry();
+    hairGeometry.setAttribute("position", new THREE.BufferAttribute(hairPositions, 3));
+    const hairShade = new Float32Array(hairPositions.length);
+    for (let i = 0; i < hairStrands.length * perStrand; i++) {
+      const tt = (i % perStrand) / (perStrand - 1);
+      hairShade.fill(0.42 * (1 - tt * 0.6) * (0.55 + 0.45 * Math.random()), i * 3, i * 3 + 3);  // fading towards the ends
+    }
+    hairGeometry.setAttribute("color", new THREE.BufferAttribute(hairShade, 3));
+    const hairMaterial = track(new THREE.PointsMaterial({ ...additive(0.9), size: 0.026, map: sprite, vertexColors: true }));
+    head.add(new THREE.Points(hairGeometry, hairMaterial));
+    const hairLineMaterial = track(new THREE.LineBasicMaterial(additive(0.12)));
+    const hairLines = hairStrands.map((_, i) => {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.BufferAttribute(hairPositions.subarray(i * perStrand * 3, (i + 1) * perStrand * 3), 3));
+      head.add(new THREE.Line(geometry, hairLineMaterial));
+      return geometry;
+    });
+    const hairPhase = hairStrands.map((_, i) => i * 0.37 + Math.random());
     // per-particle motion: random phase and direction for the living cloud and the storm
     const phase = new Float32Array(count).map(() => Math.random() * Math.PI * 2);
     const drift = new Float32Array(count * 3).map(() => Math.random() * 2 - 1);
     const heartMaterial = track(new THREE.SpriteMaterial({ ...additive(0.25), map: sprite }));
     const heart = new THREE.Sprite(heartMaterial);
-    heart.scale.setScalar(3.4);
+    heart.scale.setScalar(3.0);
     head.add(heart);
 
     // -- rings and arcs (they face the viewer; they don't turn with the head) ---------------
     const rings = new THREE.Group();
-    rings.position.y = 0.15;
+    rings.position.y = 0.12;
+    rings.scale.setScalar(1.12);
     scene.add(rings);
     const arc = (radius: number, from: number, to: number, opacity: number, dashed = false) => {
       const pts: THREE.Vector3[] = [];
@@ -176,7 +151,7 @@ export function HoloEntity({ state, levels }: { state: EntityState; levels: Reac
     ringLayers.forEach((layer) => { layer.parts.forEach((p) => layer.group.add(p.line)); rings.add(layer.group); });
 
     // -- the waveform: radial bars around the face ----------------------------------------------
-    const bars = 120, waveRadius = 1.78;
+    const bars = 120, waveRadius = 2.0;
     const wavePositions = new Float32Array(bars * 6);
     const waveGeometry = new THREE.BufferGeometry();
     waveGeometry.setAttribute("position", new THREE.BufferAttribute(wavePositions, 3));
@@ -216,11 +191,14 @@ export function HoloEntity({ state, levels }: { state: EntityState; levels: Reac
     resize();
 
     // the head turns gently towards the mouse
-    const look = { x: 0, y: 0 };
+    const look = { x: 0, y: 0, at: -100 };
     const onMove = (e: PointerEvent) => {
       look.x = (e.clientX / window.innerWidth - 0.5) * 2;
       look.y = (e.clientY / window.innerHeight - 0.5) * 2;
+      look.at = performance.now() / 1000;
     };
+    // where she looks on her own: a new spot every few seconds, sometimes far enough to show her profile
+    const gaze = { yaw: 0, pitch: 0, next: 1.5 };
     window.addEventListener("pointermove", onMove);
 
     let last = performance.now(), t = 0, frame = 0, flicker = 1, blink = 0, nextBlink = 2;
@@ -247,15 +225,25 @@ export function HoloEntity({ state, levels }: { state: EntityState; levels: Reac
       if (nextBlink <= 0) { blink = 1; nextBlink = 2.5 + Math.random() * 4; }
       blink = Math.max(0, blink - dt * 7);
       const eyeOpen = 1 - Math.sin(Math.min(1, blink) * Math.PI);
-      const mouthOpen = Math.min(1, shown.speak * 1.6);
+      const mouthOpen = Math.min(1, shown.speak * 1.5);
+      // her eyes lead the head: irises shift towards where she is about to look
+      const irisX = Math.max(-1, Math.min(1, (gaze.yaw - head.rotation.y) * 2.5 + head.rotation.y * 0.6)) * 0.022;
+      const irisY = Math.max(-1, Math.min(1, gaze.pitch * -3)) * 0.012;
 
       for (let i = 0; i < count; i++) {
         const bx = face.base[i * 3], by = face.base[i * 3 + 1], bz = face.base[i * 3 + 2];
         let x = bx, y = by, z = bz;
         const part = face.parts[i];
-        if (part === "eyeL" || part === "eyeR") y = 0.2 + (by - 0.2) * eyeOpen;
-        else if (part === "lowerLip") y = by - mouthOpen * 0.16 * Math.sin(Math.PI * (0.5 + bx / 0.6));
-        else if (part === "upperLip") y = by + mouthOpen * 0.03;
+        if (part === "lidUpL" || part === "lidUpR" || part === "lashL" || part === "lashR") {
+          y = by - (by - 0.185) * (1 - eyeOpen) * 1.05;        // the upper lid comes down to blink
+        } else if (isEye(part)) {
+          x = bx + irisX; y = by + irisY;
+          shade.fill(baseShade[i] * eyeOpen, i * 3, i * 3 + 3);   // hidden while the eye is shut
+        } else if (by < -0.5 && bz > 0.2 && part !== "back") {
+          y = by - mouthOpen * 0.085 * Math.min(1, (-0.5 - by) * 6 + 0.35);  // the jaw drops as she speaks
+        } else if (part === "lipUp") {
+          y = by + mouthOpen * 0.012;
+        }
         // the living cloud: every particle flows a little around its place
         const p = phase[i], f = shown.flow;
         x += Math.sin(t * 1.3 + p) * 0.012 * f;
@@ -275,11 +263,39 @@ export function HoloEntity({ state, levels }: { state: EntityState; levels: Reac
         positions[i * 3] = x; positions[i * 3 + 1] = y; positions[i * 3 + 2] = z;
       }
       faceGeometry.attributes.position.needsUpdate = true;
+      shadeAttr.needsUpdate = true;
 
-      // turn towards the mouse, with a slow idle sway
-      head.rotation.y += ((look.x * 0.45 + Math.sin(t * 0.35) * 0.12) - head.rotation.y) * (1 - Math.exp(-dt / 0.5));
-      head.rotation.x += ((look.y * 0.22 + Math.sin(t * 0.27) * 0.04) - head.rotation.x) * (1 - Math.exp(-dt / 0.5));
-      head.position.y = 0.15 + Math.sin(t * 0.8) * 0.06;
+      // hair sways more towards the ends; in a thinking storm it streams out
+      for (let strand = 0; strand < hairStrands.length; strand++) {
+        const hp = hairPhase[strand];
+        for (let s2 = 0; s2 < perStrand; s2++) {
+          const j = (strand * perStrand + s2) * 3, tt = s2 / (perStrand - 1), sway = tt * tt;
+          const wave = Math.sin(t * 0.9 + hp + tt * 2.5) * 0.06 * sway * (0.5 + shown.flow);
+          const storm = shown.scatter * sway * 0.6;
+          hairPositions[j] = hairBase[j] * (1 + storm) + wave;
+          hairPositions[j + 1] = hairBase[j + 1] + Math.cos(t * 0.7 + hp) * 0.02 * sway;
+          hairPositions[j + 2] = hairBase[j + 2] + wave * 0.6 - storm * 0.3;
+        }
+      }
+      hairGeometry.attributes.position.needsUpdate = true;
+      hairLines.forEach((g) => { g.attributes.position.needsUpdate = true; });
+
+      // where to look: the mouse when it moved in the last few seconds, else her own choice
+      gaze.next -= dt;
+      if (gaze.next <= 0) {
+        const profile = Math.random() < 0.25;   // now and then turn far enough to show her profile
+        gaze.yaw = (Math.random() * 2 - 1) * (profile ? 0.95 : 0.4);
+        gaze.pitch = (Math.random() * 2 - 1) * 0.12;
+        gaze.next = profile ? 2 + Math.random() * 1.5 : 2.5 + Math.random() * 3.5;
+        if (s === "speaking" || s === "hearing") { gaze.yaw *= 0.35; }   // she faces you while you talk
+      }
+      const mouseFresh = now / 1000 - look.at < 3;
+      const wantYaw = mouseFresh ? look.x * 0.5 : gaze.yaw;
+      const wantPitch = (mouseFresh ? look.y * 0.2 : gaze.pitch) + Math.sin(t * 5.2) * 0.045 * shown.speak;  // nods while speaking
+      head.rotation.y += (wantYaw - head.rotation.y) * (1 - Math.exp(-dt / 0.7));
+      head.rotation.x += (wantPitch - head.rotation.x) * (1 - Math.exp(-dt / 0.35));
+      head.rotation.z = Math.sin(t * 0.4) * 0.025 - head.rotation.y * 0.05;  // a slight, natural tilt
+      head.position.y = 0.12 + Math.sin(t * 0.8) * 0.05;
 
       // waveform: her voice while speaking, the mic while listening, a calm hum otherwise
       const energy = Math.max(shown.speak, shown.mic * 1.4);
