@@ -61,9 +61,14 @@ class IRAAssistant:
     # Public entry point — measures and logs per-stage performance
     # ------------------------------------------------------------------
     def handle(self, message: str) -> AssistantResponse:
-        """Forward every user request to IRA-OS; this device only runs returned actions."""
+        """Answer simple requests here; forward the rest to IRA-OS. This device only runs validated actions."""
         if not isinstance(message, str) or not message.strip():
             return AssistantResponse("I'm here. Tell me what you want to do.", handled=False)
+        # Simple requests (time, volume, open a known app...) are answered here at once.
+        from .instant import instant_reply
+        instant = instant_reply(message, self.brain_client.device_id)
+        if instant is not None:
+            return instant
         started = time.perf_counter()
         try:
             frame = asyncio.run(self.brain_client.request(message.strip()))

@@ -72,20 +72,86 @@ def _open_url(url: str) -> str:
     return "Opened the requested website."
 
 
-def _set_volume(level: int) -> str:
+def _speakers():
     if os.name != "nt":
-        raise actions.ActionError("Set volume is only supported on Windows.")
+        raise actions.ActionError("Volume control is only supported on Windows.")
+    from pycaw.pycaw import AudioUtilities  # type: ignore[import-not-found]
+    return AudioUtilities.GetSpeakers().EndpointVolume
+
+
+def _set_volume(level: int) -> str:
     try:
-        from pycaw.pycaw import AudioUtilities  # type: ignore[import-not-found]
-        endpoint = AudioUtilities.GetSpeakers().EndpointVolume
-        endpoint.SetMasterVolumeLevelScalar(level / 100, None)
+        _speakers().SetMasterVolumeLevelScalar(level / 100, None)
     except Exception as exc:
         raise actions.ActionError("I could not set the system volume.") from exc
     return f"Volume set to {level}%."
 
 
+def _change_volume(step: int) -> str:
+    try:
+        endpoint = _speakers()
+        level = round(endpoint.GetMasterVolumeLevelScalar() * 100)
+        level = max(0, min(100, level + step))
+        endpoint.SetMasterVolumeLevelScalar(level / 100, None)
+        endpoint.SetMute(0, None)
+    except Exception:
+        # Without pycaw, press the media volume key (2% each) five times.
+        press = actions.volume_up if step > 0 else actions.volume_down
+        for _ in range(5):
+            press()
+        return "Volume up." if step > 0 else "Volume down."
+    return f"Volume {level}%."
+
+
+def _volume_up() -> str:
+    return _change_volume(10)
+
+
+def _volume_down() -> str:
+    return _change_volume(-10)
+
+
+def _set_mute(muted: bool) -> str:
+    try:
+        _speakers().SetMute(1 if muted else 0, None)
+    except Exception:
+        if not muted:
+            raise actions.ActionError("I could not unmute the sound.")
+        return actions.mute_system()  # the mute key toggles, so only use it to mute
+    return "Muted." if muted else "Sound is back on."
+
+
 def _mute() -> str:
-    return actions.mute_system()
+    return _set_mute(True)
+
+
+def _unmute() -> str:
+    return _set_mute(False)
+
+
+def _media_key(code: int, done: str) -> str:
+    if os.name != "nt":
+        raise actions.ActionError("Media controls are only supported on Windows.")
+    user32 = actions.ctypes.windll.user32
+    user32.keybd_event(code, 0, 1, 0)
+    user32.keybd_event(code, 0, 1 | 2, 0)
+    return done
+
+
+def _media_next() -> str:
+    return _media_key(0xB0, "Next track.")
+
+
+def _media_previous() -> str:
+    return _media_key(0xB1, "Previous track.")
+
+
+def _set_brightness(level: int) -> str:
+    return actions.set_brightness(level)
+
+
+def _battery_status() -> str:
+    return actions.get_battery_status()
 
 
 def _lock_screen() -> str:
@@ -93,12 +159,7 @@ def _lock_screen() -> str:
 
 
 def _media_play_pause() -> str:
-    if os.name != "nt":
-        raise actions.ActionError("Media controls are only supported on Windows.")
-    user32 = actions.ctypes.windll.user32
-    user32.keybd_event(0xB3, 0, 1, 0)
-    user32.keybd_event(0xB3, 0, 1 | 2, 0)
-    return "Toggled media playback."
+    return _media_key(0xB3, "Toggled media playback.")
 
 
 def _list_running_apps() -> str:
@@ -115,6 +176,13 @@ CAPABILITIES: dict[str, Capability] = {
     "open_url": Capability(_open_url, {"url": str}),
     "set_volume": Capability(_set_volume, {"level": int}, {"level": (0, 100)}),
     "mute": Capability(_mute, {}),
+    "unmute": Capability(_unmute, {}),
+    "volume_up": Capability(_volume_up, {}),
+    "volume_down": Capability(_volume_down, {}),
+    "media_next": Capability(_media_next, {}),
+    "media_previous": Capability(_media_previous, {}),
+    "set_brightness": Capability(_set_brightness, {"level": int}, {"level": (0, 100)}),
+    "battery_status": Capability(_battery_status, {}),
     "lock_screen": Capability(_lock_screen, {}),
     "media_play_pause": Capability(_media_play_pause, {}),
     "list_running_apps": Capability(_list_running_apps, {}),
@@ -202,6 +270,13 @@ DESCRIPTIONS = {
     "open_url": "Open an http(s) website in the browser",
     "set_volume": "Set the laptop's master volume in percent",
     "mute": "Mute the laptop's sound",
+    "unmute": "Turn the laptop's sound back on",
+    "volume_up": "Raise the laptop's volume by 10%",
+    "volume_down": "Lower the laptop's volume by 10%",
+    "media_next": "Skip to the next track",
+    "media_previous": "Go back to the previous track",
+    "set_brightness": "Set the laptop screen's brightness in percent",
+    "battery_status": "Tell the laptop's battery level and whether it is charging",
     "lock_screen": "Lock the laptop",
     "media_play_pause": "Play or pause the current media",
     "list_running_apps": "List the apps running on the laptop",

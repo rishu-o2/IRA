@@ -141,7 +141,7 @@ def test_device_end_to_end_reply_and_volume_action(monkeypatch):
             assistant = IRAAssistant(brain_client=client,
                                      action_executor=ActionExecutor("windows-laptop"))
             # IRAAssistant's public API is synchronous; run it outside this test event loop.
-            response = await asyncio.to_thread(assistant.handle, "set the volume to 30")
+            response = await asyncio.to_thread(assistant.handle, "could you make the sound about 30 percent")
             assert response.text == "Setting the volume to 30 percent."
             assert calls == []
             results = assistant.execute_actions(response.actions)
