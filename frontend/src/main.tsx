@@ -135,7 +135,10 @@ type VoiceSnapshot = {
   reply?: string;
   listening?: boolean;
   updated?: number;
+  voice_id?: VoiceIdState;
 };
+
+type VoiceIdState = { enrolled: boolean; enrolling: boolean; step: number; line: string; message: string };
 
 const VOICE_STATE_LABELS: Record<VoiceSnapshot["state"], [string, string]> = {
   starting: ["VOICE STARTING", "LOADING SPEECH MODELS"],
@@ -209,6 +212,7 @@ function App() {
   const alwaysOnVoiceRef = useRef(false);
   const [alwaysOnVoice, setAlwaysOnVoice] = useState(false);
   const [micOn, setMicOn] = useState(true);
+  const [voiceId, setVoiceId] = useState<VoiceIdState | null>(null);
   const lastVoiceUpdateRef = useRef(0);
  
   function setFaceStatus(value: string) {
@@ -247,6 +251,7 @@ function App() {
         setStatus(mainStatus);
         setVoiceStatus(detail);
         setMicOn(voice.listening !== false);
+        setVoiceId(voice.voice_id ?? null);
         isSpeakingRef.current = voice.state === "speaking";
         setIsSpeaking(voice.state === "speaking");
         setIsVoiceListening(voice.state === "hearing" || voice.state === "follow");
@@ -373,6 +378,23 @@ function App() {
     });
     if (!response.ok) throw new Error(`${endpoint} returned ${response.status}`);
     return (await response.json()) as VoiceSnapshot;
+  }
+
+  async function learnVoice() {
+    try {
+      await voiceControl("/voice/id/learn");
+    } catch {
+      setVoiceStatus("VOICE SETUP UNAVAILABLE");
+    }
+  }
+
+  async function forgetVoice() {
+    if (!window.confirm("Forget your voice? IRA will listen to everyone again.")) return;
+    try {
+      await voiceControl("/voice/id/forget");
+    } catch {
+      setVoiceStatus("VOICE SETUP UNAVAILABLE");
+    }
   }
 
   async function toggleMic() {
@@ -1152,6 +1174,17 @@ function App() {
           <span className="voice-status">{status}</span>
           <span className="face-status">{voiceStatus}</span>
           <span className="face-status">BRAIN {brainStatus.toUpperCase()}</span>
+          {voiceId ? (
+            <span className="face-status">{voiceId.enrolled ? "VOICE ID ON · ONLY YOUR VOICE" : "VOICE ID OFF · ANYONE CAN TALK"}</span>
+          ) : null}
+          {voiceId?.enrolling ? (
+            <span className="voice-transcript voice-enroll" role="status">
+              {voiceId.line ? <strong>Read out loud: “{voiceId.line}”</strong> : null}
+              <span>{voiceId.message}</span>
+            </span>
+          ) : voiceId?.message ? (
+            <span className="voice-transcript">{voiceId.message}</span>
+          ) : null}
           <span className="face-status">{faceStatus}</span>
           <span className="face-status">{gestureStatus}</span>
           {lastHeard ? <span className="voice-transcript">{lastHeard}</span> : null}
@@ -1173,6 +1206,13 @@ function App() {
           <button type="button" onClick={() => void toggleMic()} aria-pressed={!micOn}>
             {micOn ? "Mute mic" : "Unmute mic"}
           </button>
+        ) : null}
+        {alwaysOnVoice && voiceId && !voiceId.enrolling ? (
+          voiceId.enrolled ? (
+            <button type="button" onClick={() => void forgetVoice()}>Forget my voice</button>
+          ) : (
+            <button type="button" onClick={() => void learnVoice()}>Learn my voice</button>
+          )
         ) : null}
       </form>
 

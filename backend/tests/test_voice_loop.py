@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 from ira.assistant import AssistantResponse
@@ -24,15 +25,41 @@ class FakeMouth:
 
 
 class FakeEars:
-    def __init__(self, answer=None):
+    def __init__(self, answer=None, clips=()):
         self.answer = answer
+        self.clips = list(clips)  # (heard, audio) answers for voice setup
         self.asked = []
         self.listening = True
         self.conversing = False
+        self.enrolling = False
 
     def ask(self, question, timeout=8.0):
         self.asked.append(question)
         return self.answer
+
+    def ask_clip(self, question, timeout=8.0):
+        self.asked.append(question)
+        assert self.enrolling
+        return self.clips.pop(0) if self.clips else (None, None)
+
+
+class FakeVoiceID:
+    def __init__(self, enrolled=False, fail_prepare=False):
+        self.enrolled = enrolled
+        self.fail_prepare = fail_prepare
+        self.learned = None
+
+    def prepare(self):
+        if self.fail_prepare:
+            raise OSError("offline")
+
+    def enroll(self, clips):
+        self.learned = clips
+        self.enrolled = True
+
+    def forget(self):
+        had, self.enrolled = self.enrolled, False
+        return had
 
 
 class FakeAssistant:
@@ -55,11 +82,12 @@ class FakeAssistant:
         return []
 
 
-def session_for(response, answer=None):
+def session_for(response, answer=None, clips=(), voice_id=None):
     assistant = FakeAssistant(response)
     mouth = FakeMouth()
     assistant.mouth = mouth
-    return VoiceSession(assistant, mouth=mouth, ears=FakeEars(answer)), assistant, mouth
+    session = VoiceSession(assistant, mouth=mouth, ears=FakeEars(answer, clips), voice_id=voice_id or FakeVoiceID())
+    return session, assistant, mouth
 
 
 def test_reply_is_spoken_then_actions_run():
@@ -98,3 +126,81 @@ def test_muting_ends_the_conversation():
     session.ears.conversing = True
     session.set_listening(False)
     assert session.snapshot()["listening"] is False and not session.ears.conversing
+
+
+# -- voice ID ---------------------------------------------------------------------------------
+
+import numpy as np
+
+from ira.voice_id import LINES
+from ira.voice_loop import matches_line
+
+
+def clip(seconds=2.0):
+    return np.zeros(int(seconds * 16000), np.float32)
+
+
+def run_setup(session):
+    assert session.learn_voice()
+    for _ in range(200):
+        if session.enroll_step == 0:
+            break
+        time.sleep(0.01)
+
+
+def test_read_aloud_sentences_are_matched_loosely():
+    assert matches_line("what's the weather like today", LINES[0])
+    assert matches_line("Ira open my email and read the latest", LINES[1])
+    assert not matches_line("please read sentence one on the screen", LINES[0])
+    assert not matches_line(None, LINES[0])
+
+
+def test_voice_setup_learns_from_three_read_sentences():
+    vid = FakeVoiceID()
+    good = [(line, clip()) for line in LINES]
+    session, _, mouth = session_for(AssistantResponse("ok"), clips=good, voice_id=vid)
+    run_setup(session)
+    assert vid.enrolled and len(vid.learned) == 3
+    assert session.ears.asked == [f"Please read sentence {i} on the screen." for i in (1, 2, 3)]
+    assert not session.ears.enrolling
+    assert session.snapshot()["voice_id"]["enrolled"] is True
+    assert mouth.said[-1] == "Got it. From now on I will only listen to your voice."
+
+
+def test_a_wrong_or_short_reading_is_asked_again():
+    vid = FakeVoiceID()
+    answers = [("something else entirely", clip()), (LINES[0], clip(0.5)), (LINES[0], clip()),
+               (LINES[1], clip()), (LINES[2], clip())]
+    session, _, _ = session_for(AssistantResponse("ok"), clips=answers, voice_id=vid)
+    run_setup(session)
+    assert vid.enrolled and len(vid.learned) == 3
+    assert session.ears.asked.count("I didn't catch that. Please read it again, a little louder.") == 2
+
+
+def test_voice_setup_gives_up_after_three_tries():
+    vid = FakeVoiceID()
+    session, _, mouth = session_for(AssistantResponse("ok"), clips=[("no", clip())] * 3, voice_id=vid)
+    run_setup(session)
+    assert not vid.enrolled and mouth.said[-1] == "Let's try again later. Say: learn my voice."
+
+
+def test_voice_setup_without_the_model_says_so():
+    vid = FakeVoiceID(fail_prepare=True)
+    session, _, mouth = session_for(AssistantResponse("ok"), voice_id=vid)
+    run_setup(session)
+    assert not vid.enrolled and "could not download the voice model" in mouth.said[-1]
+
+
+def test_learn_and_forget_my_voice_are_handled_on_the_laptop():
+    vid = FakeVoiceID(enrolled=True)
+    session, assistant, mouth = session_for(AssistantResponse("ok"), voice_id=vid)
+    session.handle_command("forget my voice")
+    assert not vid.enrolled and assistant.messages == []
+    assert mouth.said == ["Okay, I forgot your voice. I will listen to everyone now."]
+    session.ears.clips = [(line, clip()) for line in LINES]
+    session.handle_command("IRA, learn my voice please")
+    for _ in range(200):
+        if vid.enrolled and session.enroll_step == 0:
+            break
+        time.sleep(0.01)
+    assert vid.enrolled and assistant.messages == []
