@@ -51,7 +51,11 @@ _STOP = re.compile(r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|ruk jao|bas
 _YES = re.compile(
     r"^\W*(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|confirm|confirmed|haan|han|haa|ha|ji|haan ji|ji haan|"
     r"theek hai|kar do|yes please|please do)\W*(please|ira|sir|ji)?\W*$", re.I)
-STT_HINTS = "IRA, Chrome, YouTube, Spotify, WhatsApp, Gmail, laptop, phone, volume, brightness, lock."
+# Words Whisper should expect: app names, and place names it otherwise mishears ("Phagwara" came out
+# as "for water either"). Add the owner's own with IRA_STT_HINTS.
+STT_HINTS = ("IRA, Chrome, YouTube, Spotify, WhatsApp, Gmail, laptop, phone, volume, brightness, lock, "
+             "weather, temperature, Phagwara, LPU, Punjab, Jalandhar, Ludhiana, Chandigarh."
+             + ((" " + os.getenv("IRA_STT_HINTS", "").strip()) if os.getenv("IRA_STT_HINTS", "").strip() else ""))
 _VIRTUAL_MIC = re.compile(r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I)
 
 
