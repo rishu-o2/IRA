@@ -57,6 +57,9 @@ class VoiceSession:
         self._active = 0  # commands still waiting for the brain
         # Risky actions (here or on another device) are confirmed by voice, through the same mic.
         assistant.action_executor.confirm = self.confirm
+        # Reminders and other announcements from the brain are spoken in IRA's own voice.
+        from .capabilities import set_announcer
+        set_announcer(self.say)
 
     # -- state for the UI --------------------------------------------------------------------
 
