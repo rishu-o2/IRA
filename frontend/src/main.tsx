@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { HudCore, type CoreState } from "./HudCore";
+import { HoloCore, type HoloState as CoreState } from "./HoloCore";
 import "./styles.css";
  
 type FaceDetectorConstructor = new (options?: { fastMode?: boolean; maxDetectedFaces?: number }) => FaceDetector;
@@ -1193,59 +1193,53 @@ function App() {
   const brainTone = brainStatus === "connected" ? "ok" : brainStatus === "reconnecting" ? "warn" : "bad";
 
   return (
-    <main className={`hud core-${coreState}`} aria-label="IRA">
-      <header className="hud-header">
-        <div className="hud-brand">
-          <strong>IRA</strong>
-          <span>Intelligent Responsive Assistant</span>
-        </div>
-        <div className="hud-chips" aria-label="Status">
-          <span className={`chip chip-${brainTone}`} title="Connection to IRA-OS, the brain">
-            <i aria-hidden="true" />BRAIN {brainStatus.toUpperCase()}
-          </span>
+    <main className={`holo core-${coreState}`} aria-label="IRA">
+      <header className="holo-top">
+        <div className="holo-title" data-text="IRA">IRA</div>
+        <div className="holo-status" aria-label="Status">
+          <span className={`tone-${brainTone}`} title="Connection to IRA-OS, the brain">◉ BRAIN {brainStatus === "connected" ? "LINKED" : brainStatus.toUpperCase()}</span>
           {alwaysOnVoice ? (
-            <span className={`chip ${micOn ? "chip-ok" : "chip-warn"}`} title="The always-on microphone">
-              <i aria-hidden="true" />MIC {micOn ? "ON" : "MUTED"}
-            </span>
+            <span className={micOn ? "tone-ok" : "tone-warn"} title="The always-on microphone">{micOn ? "◉ MIC LIVE" : "◌ MIC MUTED"}</span>
           ) : null}
           {voiceId ? (
-            <span className={`chip ${voiceId.enrolled ? "chip-ok" : "chip-warn"}`}
-              title={voiceId.enrolled ? "IRA only obeys your voice" : "Anyone's voice is obeyed; click Learn my voice"}>
-              <i aria-hidden="true" />VOICE ID {voiceId.enrolled ? "ON" : "OFF"}
+            <span className={voiceId.enrolled ? "tone-ok" : "tone-warn"}
+              title={voiceId.enrolled ? "IRA only obeys your voice" : "Anyone's voice is obeyed; use Learn voice"}>
+              {voiceId.enrolled ? "◉ VOICE ID LOCKED" : "◌ VOICE ID OPEN"}
             </span>
           ) : null}
-          {faceWorks ? (
-            <span className="chip chip-ok" title="Camera face check"><i aria-hidden="true" />{faceStatus}</span>
-          ) : null}
+          {faceWorks ? <span className="tone-ok">◉ {faceStatus}</span> : null}
           <HudClock />
         </div>
       </header>
 
-      <section className="hud-main">
-        <div className="hud-panel core-panel">
-          <span className="panel-title">// CORE</span>
-          <HudCore state={coreState} label={coreLabel} detail={coreDetail} />
+      <section className="holo-stage">
+        <div className="holo-projection">
+          <HoloCore state={coreState} />
+          <div className="holo-readout" aria-live="polite">
+            <span className="holo-label" data-text={coreLabel}>{coreLabel}</span>
+            <span className="holo-detail">{coreDetail}</span>
+          </div>
           {voiceId?.enrolling ? (
-            <div className="enroll-card" role="status">
-              <span className="panel-title">// VOICE SETUP · {voiceId.step} OF 3</span>
-              {voiceId.line ? <strong>Read out loud: “{voiceId.line}”</strong> : null}
+            <div className="holo-enroll" role="status">
+              <span className="holo-tag">VOICE SETUP · {voiceId.step} / 3</span>
+              {voiceId.line ? <strong>“{voiceId.line}”</strong> : null}
               <span>{voiceId.message}</span>
             </div>
           ) : null}
         </div>
 
-        <div className="hud-panel log-panel">
-          <span className="panel-title">// CONVERSATION</span>
-          <div className="log" role="log" aria-live="polite" aria-label="Conversation with IRA">
+        <div className="holo-feed" role="log" aria-live="polite" aria-label="Conversation with IRA">
+          <div className="holo-feed-inner">
             {messages.length === 0 ? (
-              <div className="log-empty">
-                <p>Say <b>“IRA”</b> and ask anything, press <b>Ctrl+Shift+Space</b>, or type below.</p>
-                <p className="log-hints">“What’s the weather in Delhi?” · “Remind me at 6 to call mum” · “What’s on my screen?” · “Check my email”</p>
+              <div className="feed-empty">
+                <p>Say <b>“IRA”</b> and ask anything.</p>
+                <p>Or press <b>Ctrl+Shift+Space</b>, or type below.</p>
+                <p className="feed-hints">“weather in Delhi?” · “remind me at 6” · “what’s on my screen?” · “check my email”</p>
               </div>
             ) : (
               messages.map((m) => (
-                <div key={m.id} className={`msg msg-${m.who}`}>
-                  <span className="msg-meta">{m.who === "you" ? "YOU" : "IRA"} · {m.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                <div key={m.id} className={`line line-${m.who}`}>
+                  <span className="line-meta">{m.who === "you" ? "YOU" : "IRA"} <i>{m.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</i></span>
                   <p>{m.text}</p>
                 </div>
               ))
@@ -1255,32 +1249,37 @@ function App() {
         </div>
       </section>
 
-      <form className="hud-command" onSubmit={submitTypedCommand}>
-        <span className="prompt" aria-hidden="true">&gt;</span>
-        <input
-          aria-label="Type a command for IRA"
-          placeholder="Type a command for IRA…"
-          value={typedCommand}
-          onChange={(event) => setTypedCommand(event.target.value)}
-        />
-        <button type="submit" className="btn btn-primary">Send</button>
-        <button type="button" className="btn" onClick={() => void listenForPushToTalk()}
-          disabled={isVoiceListening && !alwaysOnVoice} title="Listen now, no wake word (Ctrl+Shift+Space)">
-          {isVoiceListening ? "Listening…" : "Talk"}
-        </button>
-        {alwaysOnVoice ? (
-          <button type="button" className="btn" onClick={() => void toggleMic()} aria-pressed={!micOn}>
-            {micOn ? "Mute mic" : "Unmute mic"}
+      <form className="holo-input" onSubmit={submitTypedCommand}>
+        <div className="holo-field">
+          <span aria-hidden="true">&gt;_</span>
+          <input
+            aria-label="Type a command for IRA"
+            placeholder="speak or type to IRA"
+            value={typedCommand}
+            onChange={(event) => setTypedCommand(event.target.value)}
+          />
+        </div>
+        <div className="holo-actions">
+          <button type="submit" className="holo-btn holo-btn-main">SEND</button>
+          <button type="button" className="holo-btn" onClick={() => void listenForPushToTalk()}
+            disabled={isVoiceListening && !alwaysOnVoice} title="Listen now, no wake word (Ctrl+Shift+Space)">
+            {isVoiceListening ? "LISTENING" : "TALK"}
           </button>
-        ) : null}
-        {alwaysOnVoice && voiceId && !voiceId.enrolling ? (
-          voiceId.enrolled ? (
-            <button type="button" className="btn btn-quiet" onClick={() => void forgetVoice()}>Forget my voice</button>
-          ) : (
-            <button type="button" className="btn btn-accent" onClick={() => void learnVoice()}>Learn my voice</button>
-          )
-        ) : null}
+          {alwaysOnVoice ? (
+            <button type="button" className="holo-btn" onClick={() => void toggleMic()} aria-pressed={!micOn}>
+              {micOn ? "MUTE" : "UNMUTE"}
+            </button>
+          ) : null}
+          {alwaysOnVoice && voiceId && !voiceId.enrolling ? (
+            voiceId.enrolled ? (
+              <button type="button" className="holo-btn holo-btn-quiet" onClick={() => void forgetVoice()}>FORGET VOICE</button>
+            ) : (
+              <button type="button" className="holo-btn holo-btn-warn" onClick={() => void learnVoice()}>LEARN VOICE</button>
+            )
+          ) : null}
+        </div>
       </form>
+      <div className="holo-scanlines" aria-hidden="true" />
       <video ref={videoRef} className="face-video" playsInline muted aria-hidden="true" />
     </main>
   );
@@ -1293,7 +1292,7 @@ function HudClock() {
     return () => window.clearInterval(timer);
   }, []);
   return (
-    <span className="chip chip-clock" aria-label="Time">
+    <span className="holo-clock" aria-label="Time">
       {now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
     </span>
   );
