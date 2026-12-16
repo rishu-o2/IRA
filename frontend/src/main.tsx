@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { IraAvatar3D } from "./IraAvatar3D";
+import { HudCore, type CoreState } from "./HudCore";
 import "./styles.css";
  
 type FaceDetectorConstructor = new (options?: { fastMode?: boolean; maxDetectedFaces?: number }) => FaceDetector;
@@ -138,6 +138,8 @@ type VoiceSnapshot = {
   voice_id?: VoiceIdState;
 };
 
+type ChatMessage = { id: number; who: "you" | "ira"; text: string; at: Date };
+
 type VoiceIdState = { enrolled: boolean; enrolling: boolean; step: number; line: string; message: string };
 
 const VOICE_STATE_LABELS: Record<VoiceSnapshot["state"], [string, string]> = {
@@ -186,7 +188,6 @@ function App() {
     last_interaction: null
   });
   const [modificationHistory, setModificationHistory] = useState<any[]>([]);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const autoStartedRef = useRef(false);
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioLevelTimerRef = useRef<number | null>(null);
@@ -213,8 +214,28 @@ function App() {
   const [alwaysOnVoice, setAlwaysOnVoice] = useState(false);
   const [micOn, setMicOn] = useState(true);
   const [voiceId, setVoiceId] = useState<VoiceIdState | null>(null);
+  const [coreState, setCoreState] = useState<CoreState>("off");
+  // The conversation, oldest first: what the owner said or typed, and what IRA answered.
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const heardRef = useRef("");
+  const replyRef = useRef("");
+  const logEndRef = useRef<HTMLDivElement | null>(null);
   const lastVoiceUpdateRef = useRef(0);
  
+  function addMessage(who: ChatMessage["who"], text: string) {
+    const clean = text.trim();
+    if (!clean) return;
+    setMessages((previous) => {
+      const last = previous[previous.length - 1];
+      if (last && last.who === who && last.text === clean) return previous;  // voice and typed paths both report it
+      return [...previous.slice(-199), { id: Date.now() + Math.random(), who, text: clean, at: new Date() }];
+    });
+  }
+
+  useEffect(() => {
+    logEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages]);
+
   function setFaceStatus(value: string) {
     faceStatusRef.current = value;
     setFaceStatusState(value);
@@ -246,6 +267,7 @@ function App() {
         const on = voice.state !== "off";
         alwaysOnVoiceRef.current = on;
         setAlwaysOnVoice(on);
+        setCoreState(on ? voice.state : "off");
         if (!on) return;
         const [mainStatus, detail] = VOICE_STATE_LABELS[voice.state] ?? VOICE_STATE_LABELS.idle;
         setStatus(mainStatus);
@@ -257,12 +279,21 @@ function App() {
         setIsVoiceListening(voice.state === "hearing" || voice.state === "follow");
         if (voice.updated && voice.updated !== lastVoiceUpdateRef.current) {
           lastVoiceUpdateRef.current = voice.updated;
-          if (voice.heard) setLastHeard(voice.heard);
-          if (voice.reply) setAssistantReply(voice.reply);
+          if (voice.heard && voice.heard !== heardRef.current) {
+            heardRef.current = voice.heard;
+            setLastHeard(voice.heard);
+            addMessage("you", voice.heard);
+          }
+          if (voice.reply && voice.reply !== replyRef.current) {
+            replyRef.current = voice.reply;
+            setAssistantReply(voice.reply);
+            addMessage("ira", voice.reply);
+          }
         }
       } catch {
         alwaysOnVoiceRef.current = false;
         setAlwaysOnVoice(false);
+        setCoreState("off");
       }
     };
     void refreshVoice();
@@ -860,6 +891,7 @@ function App() {
  
     setTypedCommand("");
     setLastHeard(command);
+    addMessage("you", command);
     await runAssistantCommand(command, true);
   }
  
@@ -872,6 +904,8 @@ function App() {
       setVoiceStatus("PROCESSING");
       const response = await sendCommandToBackend(normalizedCommand);
       setAssistantReply(response.text);
+      replyRef.current = response.text.trim();
+      addMessage("ira", response.text);
       if (response.text.includes("IRA_TOKEN is wrong")) {
         setVoiceStatus("CHECK IRA_TOKEN");
       }
@@ -880,10 +914,14 @@ function App() {
         const execution = await sendJsonToBackend<{ action_token: string }, { results?: string[] }>(
           "/execute", { action_token: response.action_token }, 150000
         );
-        if (execution.results?.length) await speak(execution.results.join(" "));
+        if (execution.results?.length) {
+          replyRef.current = execution.results.join(" ").trim();
+          addMessage("ira", replyRef.current);
+          await speak(replyRef.current);
+        }
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Backend not connected.";
+      addMessage("ira", "IRA-OS is unavailable. I could not reach the assistant brain.");
       speak("IRA-OS is unavailable. I could not reach the assistant brain.");
     }
   }
@@ -1123,17 +1161,14 @@ function App() {
  
       if (errorName === "NotAllowedError" || errorName === "SecurityError") {
         setStatus("CAMERA PERMISSION DENIED");
-        speak("Camera access is blocked. Please allow camera permission in your system settings.");
       } else if (errorName === "NotFoundError") {
         setStatus("NO CAMERA DEVICE");
-        speak("No camera device found on your computer.");
       } else if (errorName === "NotReadableError") {
         setStatus("CAMERA BUSY");
         setFaceStatus("CAMERA BUSY");
         if (cameraRetryCountRef.current <= maxRetries) {
           cameraRetryTimerRef.current = window.setTimeout(() => startFaceRecognition(), delay);
         } else {
-          speak("The camera is busy or locked. Close any other camera apps and reload IRA.");
         }
       } else {
         if (cameraRetryCountRef.current <= maxRetries) {
@@ -1141,7 +1176,6 @@ function App() {
           cameraRetryTimerRef.current = window.setTimeout(() => startFaceRecognition(), delay);
         } else {
           setStatus("CAMERA ERROR");
-          speak("Camera access failed. Please check your camera settings and restart the app.");
         }
       }
  
@@ -1151,153 +1185,124 @@ function App() {
     }
   }
  
+  const coreLabel = CORE_LABELS[coreState];
+  const coreDetail = coreState === "off"
+    ? "Type below, or start IRA's voice"
+    : (VOICE_STATE_LABELS[coreState] ?? VOICE_STATE_LABELS.idle)[1];
+  const faceWorks = ["USER RECOGNIZED", "SEARCHING FACE", "CAMERA ACTIVE"].includes(faceStatus);
+  const brainTone = brainStatus === "connected" ? "ok" : brainStatus === "reconnecting" ? "warn" : "bad";
+
   return (
-    <main className="app-shell" aria-label="IRA voice hologram">
-      <div className="ira-brand" aria-label="IRA full form">
-        <strong>IRA</strong>
-        <span>INTELLIGENT RESPONSIVE ASSISTANT</span>
-      </div>
-      <section
-        className={`ira-stage ${isVoiceListening ? "is-listening" : ""} ${isSpeaking ? "is-speaking" : ""} ${
-          isFaceScanning ? "is-face-scanning" : ""
-        }`}
-      >
-        <IraAvatar3D 
-          gestureEnabled={gestureMode} 
-          gestureSource={videoRef.current} 
-          isListening={isVoiceListening}
-          isSpeaking={isSpeaking}
-          status={status}
-        />
-        <video ref={videoRef} className="face-video" playsInline muted aria-hidden="true" />
-        <div className="voice-core" aria-live="polite" aria-label="IRA status">
-          <span className="voice-status">{status}</span>
-          <span className="face-status">{voiceStatus}</span>
-          <span className="face-status">BRAIN {brainStatus.toUpperCase()}</span>
-          {voiceId ? (
-            <span className="face-status">{voiceId.enrolled ? "VOICE ID ON · ONLY YOUR VOICE" : "VOICE ID OFF · ANYONE CAN TALK"}</span>
+    <main className={`hud core-${coreState}`} aria-label="IRA">
+      <header className="hud-header">
+        <div className="hud-brand">
+          <strong>IRA</strong>
+          <span>Intelligent Responsive Assistant</span>
+        </div>
+        <div className="hud-chips" aria-label="Status">
+          <span className={`chip chip-${brainTone}`} title="Connection to IRA-OS, the brain">
+            <i aria-hidden="true" />BRAIN {brainStatus.toUpperCase()}
+          </span>
+          {alwaysOnVoice ? (
+            <span className={`chip ${micOn ? "chip-ok" : "chip-warn"}`} title="The always-on microphone">
+              <i aria-hidden="true" />MIC {micOn ? "ON" : "MUTED"}
+            </span>
           ) : null}
+          {voiceId ? (
+            <span className={`chip ${voiceId.enrolled ? "chip-ok" : "chip-warn"}`}
+              title={voiceId.enrolled ? "IRA only obeys your voice" : "Anyone's voice is obeyed; click Learn my voice"}>
+              <i aria-hidden="true" />VOICE ID {voiceId.enrolled ? "ON" : "OFF"}
+            </span>
+          ) : null}
+          {faceWorks ? (
+            <span className="chip chip-ok" title="Camera face check"><i aria-hidden="true" />{faceStatus}</span>
+          ) : null}
+          <HudClock />
+        </div>
+      </header>
+
+      <section className="hud-main">
+        <div className="hud-panel core-panel">
+          <span className="panel-title">// CORE</span>
+          <HudCore state={coreState} label={coreLabel} detail={coreDetail} />
           {voiceId?.enrolling ? (
-            <span className="voice-transcript voice-enroll" role="status">
+            <div className="enroll-card" role="status">
+              <span className="panel-title">// VOICE SETUP · {voiceId.step} OF 3</span>
               {voiceId.line ? <strong>Read out loud: “{voiceId.line}”</strong> : null}
               <span>{voiceId.message}</span>
-            </span>
-          ) : voiceId?.message ? (
-            <span className="voice-transcript">{voiceId.message}</span>
+            </div>
           ) : null}
-          <span className="face-status">{faceStatus}</span>
-          <span className="face-status">{gestureStatus}</span>
-          {lastHeard ? <span className="voice-transcript">{lastHeard}</span> : null}
-          {assistantReply ? <span className="voice-transcript">{assistantReply}</span> : null}
+        </div>
+
+        <div className="hud-panel log-panel">
+          <span className="panel-title">// CONVERSATION</span>
+          <div className="log" role="log" aria-live="polite" aria-label="Conversation with IRA">
+            {messages.length === 0 ? (
+              <div className="log-empty">
+                <p>Say <b>“IRA”</b> and ask anything, press <b>Ctrl+Shift+Space</b>, or type below.</p>
+                <p className="log-hints">“What’s the weather in Delhi?” · “Remind me at 6 to call mum” · “What’s on my screen?” · “Check my email”</p>
+              </div>
+            ) : (
+              messages.map((m) => (
+                <div key={m.id} className={`msg msg-${m.who}`}>
+                  <span className="msg-meta">{m.who === "you" ? "YOU" : "IRA"} · {m.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+                  <p>{m.text}</p>
+                </div>
+              ))
+            )}
+            <div ref={logEndRef} />
+          </div>
         </div>
       </section>
-      <form className="command-bar" onSubmit={submitTypedCommand}>
+
+      <form className="hud-command" onSubmit={submitTypedCommand}>
+        <span className="prompt" aria-hidden="true">&gt;</span>
         <input
-          aria-label="Type an IRA command"
-          placeholder="Type a command..."
+          aria-label="Type a command for IRA"
+          placeholder="Type a command for IRA…"
           value={typedCommand}
           onChange={(event) => setTypedCommand(event.target.value)}
         />
-        <button type="submit">Send</button>
-        <button type="button" onClick={() => void listenForPushToTalk()} disabled={isVoiceListening && !alwaysOnVoice}>
-          {isVoiceListening ? "Listening…" : "Push to talk"}
+        <button type="submit" className="btn btn-primary">Send</button>
+        <button type="button" className="btn" onClick={() => void listenForPushToTalk()}
+          disabled={isVoiceListening && !alwaysOnVoice} title="Listen now, no wake word (Ctrl+Shift+Space)">
+          {isVoiceListening ? "Listening…" : "Talk"}
         </button>
         {alwaysOnVoice ? (
-          <button type="button" onClick={() => void toggleMic()} aria-pressed={!micOn}>
+          <button type="button" className="btn" onClick={() => void toggleMic()} aria-pressed={!micOn}>
             {micOn ? "Mute mic" : "Unmute mic"}
           </button>
         ) : null}
         {alwaysOnVoice && voiceId && !voiceId.enrolling ? (
           voiceId.enrolled ? (
-            <button type="button" onClick={() => void forgetVoice()}>Forget my voice</button>
+            <button type="button" className="btn btn-quiet" onClick={() => void forgetVoice()}>Forget my voice</button>
           ) : (
-            <button type="button" onClick={() => void learnVoice()}>Learn my voice</button>
+            <button type="button" className="btn btn-accent" onClick={() => void learnVoice()}>Learn my voice</button>
           )
         ) : null}
       </form>
-
-      <button 
-        className="sidebar-toggle-btn" 
-        type="button"
-        onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-      >
-        {isSidebarOpen ? "Close Panel" : "System Panel"}
-      </button>
-
-      <div className={`virtual-world-sidebar ${isSidebarOpen ? "is-open" : ""}`}>
-        <div className="sidebar-header">
-          <h3>SYSTEM & CONTROLS</h3>
-          <span className="sidebar-subtitle">IRA Status & Code Modifications</span>
-        </div>
-
-        <div className="sidebar-section">
-          <h4>IRA STATUS</h4>
-          <div className="status-grid">
-            <div className="status-row">
-              <span className="row-label">Mood:</span>
-              <span className="row-val highlight">{virtualWorldState.mood}</span>
-            </div>
-            <div className="status-row">
-              <span className="row-label">Last Interaction:</span>
-              <span className="row-val">{virtualWorldState.last_interaction || "None"}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="sidebar-section">
-          <h4>KNOWLEDGE BASE</h4>
-          <div className="kb-tags">
-            {virtualWorldState.knowledge_base.map((item, idx) => (
-              <span key={idx} className="kb-tag">{item}</span>
-            ))}
-          </div>
-        </div>
-
-        <div className="sidebar-section modifications-section">
-          <h4>CODE MODIFICATIONS</h4>
-          <div className="modifications-list">
-            {modificationHistory.length === 0 ? (
-              <span className="empty-text">No code modifications in this session yet.</span>
-            ) : (
-              modificationHistory.map((mod, idx) => (
-                <div key={idx} className="mod-card">
-                  <div className="mod-card-header">
-                    <span className={`mod-badge ${mod.type}`}>
-                      {mod.type.toUpperCase()}
-                    </span>
-                    <span className="mod-file-name" title={mod.path}>
-                      {mod.path}
-                    </span>
-                  </div>
-                  <div className="mod-card-body">
-                    {mod.type === "patch" ? (
-                      mod.blocks && mod.blocks.length > 0 ? (
-                        mod.blocks.map((block: any, bIdx: number) => (
-                          <div key={bIdx} className="diff-patch">
-                            {(block.search || "").split(/\r?\n/).map((line: string, lineIdx: number) => (
-                              <div key={`s-${lineIdx}`} className="diff-minus">- {line}</div>
-                            ))}
-                            {(block.replace || "").split(/\r?\n/).map((line: string, lineIdx: number) => (
-                              <div key={`r-${lineIdx}`} className="diff-plus">+ {line}</div>
-                            ))}
-                          </div>
-                        ))
-                      ) : (
-                        <span className="empty-text">Empty patch block.</span>
-                      )
-                    ) : (
-                      <pre className="code-content">{mod.content}</pre>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
+      <video ref={videoRef} className="face-video" playsInline muted aria-hidden="true" />
     </main>
   );
 }
+
+function HudClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <span className="chip chip-clock" aria-label="Time">
+      {now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+    </span>
+  );
+}
+
+const CORE_LABELS: Record<CoreState, string> = {
+  starting: "STARTING", idle: "STANDING BY", follow: "GO AHEAD", hearing: "LISTENING", thinking: "THINKING",
+  speaking: "SPEAKING", paused: "MIC MUTED", error: "MIC ERROR", off: "VOICE OFFLINE"
+};
  
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
