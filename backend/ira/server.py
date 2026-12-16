@@ -83,6 +83,10 @@ class IRARequestHandler(BaseHTTPRequestHandler):
             self._send_json({"brain": self.assistant.brain_client.status})
             return
 
+        if self.path == "/voice/levels":
+            self._send_json(self.voice.levels() if self.voice is not None else {"speak": 0.0, "mic": 0.0})
+            return
+
         if self.path == "/voice":
             if self.voice is None:
                 self._send_json({"ok": True, "state": "off"})

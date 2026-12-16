@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { IraAvatar3D } from "./IraAvatar3D";
+import { AiCore, type CoreState, type Levels } from "./AiCore";
 import "./styles.css";
  
 type FaceDetectorConstructor = new (options?: { fastMode?: boolean; maxDetectedFaces?: number }) => FaceDetector;
@@ -138,6 +138,8 @@ type VoiceSnapshot = {
   voice_id?: VoiceIdState;
 };
 
+type ChatMessage = { id: number; who: "you" | "ira"; text: string; at: Date };
+
 type VoiceIdState = { enrolled: boolean; enrolling: boolean; step: number; line: string; message: string };
 
 const VOICE_STATE_LABELS: Record<VoiceSnapshot["state"], [string, string]> = {
@@ -186,7 +188,6 @@ function App() {
     last_interaction: null
   });
   const [modificationHistory, setModificationHistory] = useState<any[]>([]);
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const autoStartedRef = useRef(false);
   const audioContextRef = useRef<AudioContext | null>(null);
   const audioLevelTimerRef = useRef<number | null>(null);
@@ -213,8 +214,30 @@ function App() {
   const [alwaysOnVoice, setAlwaysOnVoice] = useState(false);
   const [micOn, setMicOn] = useState(true);
   const [voiceId, setVoiceId] = useState<VoiceIdState | null>(null);
+  const [coreState, setCoreState] = useState<CoreState>("off");
+  // How loud IRA and the mic are right now, read ~14 times a second for the hologram's waveform.
+  const levelsRef = useRef<Levels>({ speak: 0, mic: 0 });
+  // The conversation, oldest first: what the owner said or typed, and what IRA answered.
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const heardRef = useRef("");
+  const replyRef = useRef("");
+  const logEndRef = useRef<HTMLDivElement | null>(null);
   const lastVoiceUpdateRef = useRef(0);
  
+  function addMessage(who: ChatMessage["who"], text: string) {
+    const clean = text.trim();
+    if (!clean) return;
+    setMessages((previous) => {
+      const last = previous[previous.length - 1];
+      if (last && last.who === who && last.text === clean) return previous;  // voice and typed paths both report it
+      return [...previous.slice(-199), { id: Date.now() + Math.random(), who, text: clean, at: new Date() }];
+    });
+  }
+
+  useEffect(() => {
+    logEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages]);
+
   function setFaceStatus(value: string) {
     faceStatusRef.current = value;
     setFaceStatusState(value);
@@ -246,6 +269,7 @@ function App() {
         const on = voice.state !== "off";
         alwaysOnVoiceRef.current = on;
         setAlwaysOnVoice(on);
+        setCoreState(on ? voice.state : "off");
         if (!on) return;
         const [mainStatus, detail] = VOICE_STATE_LABELS[voice.state] ?? VOICE_STATE_LABELS.idle;
         setStatus(mainStatus);
@@ -257,16 +281,33 @@ function App() {
         setIsVoiceListening(voice.state === "hearing" || voice.state === "follow");
         if (voice.updated && voice.updated !== lastVoiceUpdateRef.current) {
           lastVoiceUpdateRef.current = voice.updated;
-          if (voice.heard) setLastHeard(voice.heard);
-          if (voice.reply) setAssistantReply(voice.reply);
+          if (voice.heard && voice.heard !== heardRef.current) {
+            heardRef.current = voice.heard;
+            setLastHeard(voice.heard);
+            addMessage("you", voice.heard);
+          }
+          if (voice.reply && voice.reply !== replyRef.current) {
+            replyRef.current = voice.reply;
+            setAssistantReply(voice.reply);
+            addMessage("ira", voice.reply);
+          }
         }
       } catch {
         alwaysOnVoiceRef.current = false;
         setAlwaysOnVoice(false);
+        setCoreState("off");
       }
     };
     void refreshVoice();
     const voiceTimer = window.setInterval(refreshVoice, 400);
+    const refreshLevels = async () => {
+      if (!alwaysOnVoiceRef.current) { levelsRef.current = { speak: 0, mic: 0 }; return; }
+      try {
+        const response = await backendFetch(`${backendURLRef.current}/voice/levels`);
+        if (response.ok) levelsRef.current = (await response.json()) as Levels;
+      } catch {}
+    };
+    const levelsTimer = window.setInterval(refreshLevels, 70);
  
     const loadVoices = () => {
       setVoices(window.speechSynthesis.getVoices());
@@ -322,6 +363,7 @@ function App() {
       stopPushToTalk?.();
       window.clearInterval(brainStatusTimer);
       window.clearInterval(voiceTimer);
+      window.clearInterval(levelsTimer);
       window.speechSynthesis.removeEventListener("voiceschanged", loadVoices);
       window.speechSynthesis.cancel();
       micStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -860,6 +902,7 @@ function App() {
  
     setTypedCommand("");
     setLastHeard(command);
+    addMessage("you", command);
     await runAssistantCommand(command, true);
   }
  
@@ -872,6 +915,8 @@ function App() {
       setVoiceStatus("PROCESSING");
       const response = await sendCommandToBackend(normalizedCommand);
       setAssistantReply(response.text);
+      replyRef.current = response.text.trim();
+      addMessage("ira", response.text);
       if (response.text.includes("IRA_TOKEN is wrong")) {
         setVoiceStatus("CHECK IRA_TOKEN");
       }
@@ -880,10 +925,14 @@ function App() {
         const execution = await sendJsonToBackend<{ action_token: string }, { results?: string[] }>(
           "/execute", { action_token: response.action_token }, 150000
         );
-        if (execution.results?.length) await speak(execution.results.join(" "));
+        if (execution.results?.length) {
+          replyRef.current = execution.results.join(" ").trim();
+          addMessage("ira", replyRef.current);
+          await speak(replyRef.current);
+        }
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Backend not connected.";
+      addMessage("ira", "IRA-OS is unavailable. I could not reach the assistant brain.");
       speak("IRA-OS is unavailable. I could not reach the assistant brain.");
     }
   }
@@ -1123,17 +1172,14 @@ function App() {
  
       if (errorName === "NotAllowedError" || errorName === "SecurityError") {
         setStatus("CAMERA PERMISSION DENIED");
-        speak("Camera access is blocked. Please allow camera permission in your system settings.");
       } else if (errorName === "NotFoundError") {
         setStatus("NO CAMERA DEVICE");
-        speak("No camera device found on your computer.");
       } else if (errorName === "NotReadableError") {
         setStatus("CAMERA BUSY");
         setFaceStatus("CAMERA BUSY");
         if (cameraRetryCountRef.current <= maxRetries) {
           cameraRetryTimerRef.current = window.setTimeout(() => startFaceRecognition(), delay);
         } else {
-          speak("The camera is busy or locked. Close any other camera apps and reload IRA.");
         }
       } else {
         if (cameraRetryCountRef.current <= maxRetries) {
@@ -1141,7 +1187,6 @@ function App() {
           cameraRetryTimerRef.current = window.setTimeout(() => startFaceRecognition(), delay);
         } else {
           setStatus("CAMERA ERROR");
-          speak("Camera access failed. Please check your camera settings and restart the app.");
         }
       }
  
@@ -1151,153 +1196,138 @@ function App() {
     }
   }
  
+  const coreLabel = CORE_LABELS[coreState];
+  const coreDetail = coreState === "off"
+    ? "Type below, or start IRA's voice"
+    : (VOICE_STATE_LABELS[coreState] ?? VOICE_STATE_LABELS.idle)[1];
+  const faceWorks = ["USER RECOGNIZED", "SEARCHING FACE", "CAMERA ACTIVE"].includes(faceStatus);
+  const brainTone = brainStatus === "connected" ? "ok" : brainStatus === "reconnecting" ? "warn" : "bad";
+
   return (
-    <main className="app-shell" aria-label="IRA voice hologram">
-      <div className="ira-brand" aria-label="IRA full form">
-        <strong>IRA</strong>
-        <span>INTELLIGENT RESPONSIVE ASSISTANT</span>
-      </div>
-      <section
-        className={`ira-stage ${isVoiceListening ? "is-listening" : ""} ${isSpeaking ? "is-speaking" : ""} ${
-          isFaceScanning ? "is-face-scanning" : ""
-        }`}
-      >
-        <IraAvatar3D 
-          gestureEnabled={gestureMode} 
-          gestureSource={videoRef.current} 
-          isListening={isVoiceListening}
-          isSpeaking={isSpeaking}
-          status={status}
-        />
-        <video ref={videoRef} className="face-video" playsInline muted aria-hidden="true" />
-        <div className="voice-core" aria-live="polite" aria-label="IRA status">
-          <span className="voice-status">{status}</span>
-          <span className="face-status">{voiceStatus}</span>
-          <span className="face-status">BRAIN {brainStatus.toUpperCase()}</span>
-          {voiceId ? (
-            <span className="face-status">{voiceId.enrolled ? "VOICE ID ON · ONLY YOUR VOICE" : "VOICE ID OFF · ANYONE CAN TALK"}</span>
-          ) : null}
+    <main className={`holo core-${coreState}`} aria-label="IRA">
+      <header className="holo-top">
+        <div className="holo-title" data-text="IRA">IRA</div>
+        <div className="holo-subtitle">INTELLIGENT RESPONSIVE ASSISTANT</div>
+      </header>
+
+      <section className="holo-stage">
+        <aside className="holo-readouts holo-readouts-left" aria-label="Time and laptop">
+          <HudClock />
+          <Readout label="BATTERY" value={<BatteryValue />} />
+          {faceWorks ? <Readout label="CAMERA" value={faceStatus} tone="ok" /> : null}
+        </aside>
+
+        <div className="holo-projection">
+          <AiCore state={coreState} levels={levelsRef} />
+          <div className="holo-readout" aria-live="polite">
+            <span className="holo-label">{coreLabel}</span>
+            <span className="holo-detail">{coreDetail}</span>
+          </div>
           {voiceId?.enrolling ? (
-            <span className="voice-transcript voice-enroll" role="status">
-              {voiceId.line ? <strong>Read out loud: “{voiceId.line}”</strong> : null}
+            <div className="holo-enroll" role="status">
+              <span className="holo-tag">VOICE SETUP · {voiceId.step} / 3</span>
+              {voiceId.line ? <strong>“{voiceId.line}”</strong> : null}
               <span>{voiceId.message}</span>
-            </span>
-          ) : voiceId?.message ? (
-            <span className="voice-transcript">{voiceId.message}</span>
+            </div>
           ) : null}
-          <span className="face-status">{faceStatus}</span>
-          <span className="face-status">{gestureStatus}</span>
-          {lastHeard ? <span className="voice-transcript">{lastHeard}</span> : null}
-          {assistantReply ? <span className="voice-transcript">{assistantReply}</span> : null}
         </div>
+
+        <aside className="holo-readouts holo-readouts-right" aria-label="Status">
+          <Readout label="BRAIN" value={brainStatus === "connected" ? "LINKED" : brainStatus.toUpperCase()} tone={brainTone} />
+          {voiceId ? (
+            <Readout label="VOICE ID" value={voiceId.enrolled ? "LOCKED TO YOU" : "OPEN TO ANYONE"} tone={voiceId.enrolled ? "ok" : "warn"} />
+          ) : null}
+          {alwaysOnVoice ? <Readout label="MIC" value={micOn ? "LIVE" : "MUTED"} tone={micOn ? "ok" : "warn"} /> : null}
+        </aside>
       </section>
-      <form className="command-bar" onSubmit={submitTypedCommand}>
-        <input
-          aria-label="Type an IRA command"
-          placeholder="Type a command..."
-          value={typedCommand}
-          onChange={(event) => setTypedCommand(event.target.value)}
-        />
-        <button type="submit">Send</button>
-        <button type="button" onClick={() => void listenForPushToTalk()} disabled={isVoiceListening && !alwaysOnVoice}>
-          {isVoiceListening ? "Listening…" : "Push to talk"}
-        </button>
-        {alwaysOnVoice ? (
-          <button type="button" onClick={() => void toggleMic()} aria-pressed={!micOn}>
-            {micOn ? "Mute mic" : "Unmute mic"}
+
+      <form className="holo-input" onSubmit={submitTypedCommand}>
+        <div className="holo-field">
+          <span aria-hidden="true">&gt;_</span>
+          <input
+            aria-label="Type a command for IRA"
+            placeholder="speak or type to IRA"
+            value={typedCommand}
+            onChange={(event) => setTypedCommand(event.target.value)}
+          />
+        </div>
+        <div className="holo-actions">
+          <button type="submit" className="holo-btn holo-btn-main">SEND</button>
+          <button type="button" className="holo-btn" onClick={() => void listenForPushToTalk()}
+            disabled={isVoiceListening && !alwaysOnVoice} title="Listen now, no wake word (Ctrl+Shift+Space)">
+            {isVoiceListening ? "LISTENING" : "TALK"}
           </button>
-        ) : null}
-        {alwaysOnVoice && voiceId && !voiceId.enrolling ? (
-          voiceId.enrolled ? (
-            <button type="button" onClick={() => void forgetVoice()}>Forget my voice</button>
-          ) : (
-            <button type="button" onClick={() => void learnVoice()}>Learn my voice</button>
-          )
-        ) : null}
-      </form>
-
-      <button 
-        className="sidebar-toggle-btn" 
-        type="button"
-        onClick={() => setIsSidebarOpen(!isSidebarOpen)}
-      >
-        {isSidebarOpen ? "Close Panel" : "System Panel"}
-      </button>
-
-      <div className={`virtual-world-sidebar ${isSidebarOpen ? "is-open" : ""}`}>
-        <div className="sidebar-header">
-          <h3>SYSTEM & CONTROLS</h3>
-          <span className="sidebar-subtitle">IRA Status & Code Modifications</span>
-        </div>
-
-        <div className="sidebar-section">
-          <h4>IRA STATUS</h4>
-          <div className="status-grid">
-            <div className="status-row">
-              <span className="row-label">Mood:</span>
-              <span className="row-val highlight">{virtualWorldState.mood}</span>
-            </div>
-            <div className="status-row">
-              <span className="row-label">Last Interaction:</span>
-              <span className="row-val">{virtualWorldState.last_interaction || "None"}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="sidebar-section">
-          <h4>KNOWLEDGE BASE</h4>
-          <div className="kb-tags">
-            {virtualWorldState.knowledge_base.map((item, idx) => (
-              <span key={idx} className="kb-tag">{item}</span>
-            ))}
-          </div>
-        </div>
-
-        <div className="sidebar-section modifications-section">
-          <h4>CODE MODIFICATIONS</h4>
-          <div className="modifications-list">
-            {modificationHistory.length === 0 ? (
-              <span className="empty-text">No code modifications in this session yet.</span>
+          {alwaysOnVoice ? (
+            <button type="button" className="holo-btn" onClick={() => void toggleMic()} aria-pressed={!micOn}>
+              {micOn ? "MUTE" : "UNMUTE"}
+            </button>
+          ) : null}
+          {alwaysOnVoice && voiceId && !voiceId.enrolling ? (
+            voiceId.enrolled ? (
+              <button type="button" className="holo-btn holo-btn-quiet" onClick={() => void forgetVoice()}>FORGET VOICE</button>
             ) : (
-              modificationHistory.map((mod, idx) => (
-                <div key={idx} className="mod-card">
-                  <div className="mod-card-header">
-                    <span className={`mod-badge ${mod.type}`}>
-                      {mod.type.toUpperCase()}
-                    </span>
-                    <span className="mod-file-name" title={mod.path}>
-                      {mod.path}
-                    </span>
-                  </div>
-                  <div className="mod-card-body">
-                    {mod.type === "patch" ? (
-                      mod.blocks && mod.blocks.length > 0 ? (
-                        mod.blocks.map((block: any, bIdx: number) => (
-                          <div key={bIdx} className="diff-patch">
-                            {(block.search || "").split(/\r?\n/).map((line: string, lineIdx: number) => (
-                              <div key={`s-${lineIdx}`} className="diff-minus">- {line}</div>
-                            ))}
-                            {(block.replace || "").split(/\r?\n/).map((line: string, lineIdx: number) => (
-                              <div key={`r-${lineIdx}`} className="diff-plus">+ {line}</div>
-                            ))}
-                          </div>
-                        ))
-                      ) : (
-                        <span className="empty-text">Empty patch block.</span>
-                      )
-                    ) : (
-                      <pre className="code-content">{mod.content}</pre>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
+              <button type="button" className="holo-btn holo-btn-warn" onClick={() => void learnVoice()}>LEARN VOICE</button>
+            )
+          ) : null}
         </div>
-      </div>
+      </form>
+      <div className="holo-scanlines" aria-hidden="true" />
+      <video ref={videoRef} className="face-video" playsInline muted aria-hidden="true" />
     </main>
   );
 }
+
+function Readout({ label, value, tone }: { label: string; value: React.ReactNode; tone?: "ok" | "warn" | "bad" }) {
+  return (
+    <div className={`readout ${tone ? `tone-${tone}` : ""}`}>
+      <span className="readout-label">{label}</span>
+      <span className="readout-value">{value}</span>
+    </div>
+  );
+}
+
+function BatteryValue() {
+  const [battery, setBattery] = useState<{ level: number; charging: boolean } | null>(null);
+  useEffect(() => {
+    let manager: any = null;
+    const update = () => manager && setBattery({ level: manager.level, charging: manager.charging });
+    (navigator as any).getBattery?.().then((b: any) => {
+      manager = b;
+      update();
+      b.addEventListener("levelchange", update);
+      b.addEventListener("chargingchange", update);
+    }).catch(() => {});
+    return () => { manager?.removeEventListener?.("levelchange", update); manager?.removeEventListener?.("chargingchange", update); };
+  }, []);
+  if (!battery) return <>—</>;
+  return <>{Math.round(battery.level * 100)}%{battery.charging ? " · CHARGING" : ""}</>;
+}
+
+function HudClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <>
+      <div className="readout readout-time" aria-label="Time">
+        <span className="readout-label">TIME</span>
+        <span className="readout-big">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+        <span className="readout-small">{now.toLocaleTimeString([], { second: "2-digit" }).padStart(2, "0")} SEC</span>
+      </div>
+      <div className="readout">
+        <span className="readout-label">DATE</span>
+        <span className="readout-value">{now.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }).toUpperCase()}</span>
+      </div>
+    </>
+  );
+}
+
+const CORE_LABELS: Record<CoreState, string> = {
+  starting: "STARTING", idle: "STANDING BY", follow: "GO AHEAD", hearing: "LISTENING", thinking: "THINKING",
+  speaking: "SPEAKING", paused: "MIC MUTED", error: "MIC ERROR", off: "VOICE OFFLINE"
+};
  
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

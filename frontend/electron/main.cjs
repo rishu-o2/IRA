@@ -233,7 +233,8 @@ function createWindow() {
     minHeight: 620,
     show: !startMinimized,
     title: "IRA",
-    backgroundColor: "#0f1412",
+    backgroundColor: "#050b12",
+    autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -386,6 +387,8 @@ if (!singleInstanceLock) {
 }
 
 app.whenReady().then(async () => {
+  // IRA has no use for Electron's default File / Edit / View / Window menu.
+  Menu.setApplicationMenu(null);
   setupPermissions();
   ipcMain.handle("ira:show-window", () => {
     showMainWindow();

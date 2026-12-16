@@ -162,3 +162,13 @@ def test_voice_routes_need_the_agent_key(running, monkeypatch):
     assert call(port, "GET", "/voice")[0] == 401
     assert call(port, "POST", "/speak", body={"text": "pwned"})[0] == 401
     assert voice.spoken == []
+
+
+def test_voice_levels_are_reported_fast(running, monkeypatch):
+    port, key, _ = running
+    voice = FakeVoice()
+    voice.levels = lambda: {"speak": 0.4, "mic": 0.1}
+    monkeypatch.setattr(agent_server.IRARequestHandler, "voice", voice)
+    status, _, body = call(port, "GET", "/voice/levels", headers={"X-IRA-Agent-Key": key})
+    assert status == 200 and json.loads(body) == {"speak": 0.4, "mic": 0.1}
+    assert call(port, "GET", "/voice/levels")[0] == 401
