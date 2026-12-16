@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { HoloEntity, type EntityState as CoreState, type Levels } from "./HoloEntity";
+import { AiCore, type CoreState, type Levels } from "./AiCore";
 import "./styles.css";
  
 type FaceDetectorConstructor = new (options?: { fastMode?: boolean; maxDetectedFaces?: number }) => FaceDetector;
@@ -1218,7 +1218,7 @@ function App() {
         </aside>
 
         <div className="holo-projection">
-          <HoloEntity state={coreState} levels={levelsRef} />
+          <AiCore state={coreState} levels={levelsRef} />
           <div className="holo-readout" aria-live="polite">
             <span className="holo-label">{coreLabel}</span>
             <span className="holo-detail">{coreDetail}</span>
