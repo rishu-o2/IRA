@@ -97,3 +97,57 @@ def test_health_stays_public_on_localhost(running):
 
 def test_server_listens_on_loopback_by_default():
     assert agent_server.HOST == "127.0.0.1"
+
+
+class FakeVoice:
+    def __init__(self):
+        self.spoken, self.wakes, self.stops, self.listening = [], 0, 0, True
+        self.ears = self
+        self.mouth = self
+
+    def say(self, text):
+        self.spoken.append(text)
+
+    def wake(self):
+        self.wakes += 1
+
+    def stop(self):
+        self.stops += 1
+
+    def set_listening(self, on):
+        self.listening = on
+
+    def snapshot(self):
+        return {"state": "idle", "heard": "", "reply": "", "listening": self.listening}
+
+
+def test_voice_reports_off_when_the_listener_is_not_running(running):
+    port, key, _ = running
+    status, _, body = call(port, "GET", "/voice", headers={"X-IRA-Agent-Key": key})
+    assert status == 200 and json.loads(body)["state"] == "off"
+    status, _, _ = call(port, "POST", "/speak", headers={"X-IRA-Agent-Key": key}, body={"text": "hi"})
+    assert status == 409
+
+
+def test_voice_routes_control_the_listener(running, monkeypatch):
+    port, key, _ = running
+    voice = FakeVoice()
+    monkeypatch.setattr(agent_server.IRARequestHandler, "voice", voice)
+    headers = {"X-IRA-Agent-Key": key}
+    assert json.loads(call(port, "GET", "/voice", headers=headers)[2])["state"] == "idle"
+    call(port, "POST", "/speak", headers=headers, body={"text": "Hello there."})
+    call(port, "POST", "/voice/wake", headers=headers, body={})
+    call(port, "POST", "/voice/stop", headers=headers)
+    status, _, body = call(port, "POST", "/voice/listening", headers=headers, body={"on": False})
+    assert status == 200 and json.loads(body)["listening"] is False
+    assert voice.spoken == ["Hello there."] and voice.wakes == 1 and voice.stops == 1
+    assert b"wake_word" in call(port, "GET", "/health")[2]
+
+
+def test_voice_routes_need_the_agent_key(running, monkeypatch):
+    port, _, _ = running
+    voice = FakeVoice()
+    monkeypatch.setattr(agent_server.IRARequestHandler, "voice", voice)
+    assert call(port, "GET", "/voice")[0] == 401
+    assert call(port, "POST", "/speak", body={"text": "pwned"})[0] == 401
+    assert voice.spoken == []

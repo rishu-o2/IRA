@@ -29,6 +29,8 @@ function findPythonExecutable() {
   const candidates = [
     process.env.IRA_PYTHON,
     process.env.PYTHON,
+    // The repo's own environment has the speech packages (faster-whisper, sounddevice, edge-tts).
+    path.resolve(__dirname, "..", "..", ".venv", "Scripts", "python.exe"),
     path.join(process.env.LOCALAPPDATA || "", "Python", "pythoncore-3.14-64", "python.exe"),
     path.join(process.env.LOCALAPPDATA || "", "Python", "pythoncore-3.14-64", "pythonw.exe"),
     "py",
@@ -58,7 +60,9 @@ async function startBackend() {
   console.log("[IRA] Starting backend on port 8766...");
   backendProcess = spawn(python, args, {
     cwd: backendDir,
-    stdio: "ignore",
+    // Show the backend's log (mic status, "Wake check" lines) in this terminal.
+    stdio: "inherit",
+    env: { ...process.env, PYTHONUNBUFFERED: "1" },
     windowsHide: true,
     shell: false,
   });

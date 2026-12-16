@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+import threading
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from ira import ears as ears_module
+from ira.ears import CHUNK, Ears, is_hallucination, is_stop, is_wake, is_yes, strip_wake
+from ira.mouth import is_echo
+
+
+@pytest.mark.parametrize("heard", ["IRA, open Chrome", "Ira.", "Hey Ira what's the time", "ok IRA", "Eira", "hello, Aira!"])
+def test_wake_word_is_recognised_at_the_start(heard):
+    assert is_wake(heard)
+
+
+@pytest.mark.parametrize("heard", ["", "the era of kings", "I was talking to IRA", "irate customers", "Hey there", "Mira",
+                                   "Ada Lovelace was a mathematician", "Idaho is big", "Either way"])
+def test_other_speech_is_not_a_wake_word(heard):
+    assert not is_wake(heard)
+
+
+def test_extra_spellings_can_be_added(monkeypatch):
+    assert not is_wake("Ayrah open notepad")
+    monkeypatch.setenv("IRA_WAKE_WORDS", "ayrah|eye ra")
+    assert is_wake("Ayrah open notepad") and is_wake("eye ra")
+
+
+def test_wake_word_is_removed_from_the_command():
+    assert strip_wake("Hey IRA, open Chrome.") == "open Chrome."
+    assert strip_wake("Ira") == ""
+    assert strip_wake("open Chrome") == "open Chrome"
+
+
+def test_stop_yes_and_noise_phrases():
+    assert is_stop("Stop.") and is_stop("bas") and is_stop("ruko!")
+    assert not is_stop("stop the music on my phone")
+    assert is_yes("Yes please.") and is_yes("haan ji") and is_yes("Okay IRA")
+    assert not is_yes("no") and not is_yes(None) and not is_yes("yes but delete everything")
+    assert is_hallucination("Thank you.") and is_hallucination("") and not is_hallucination("thank you for the update")
+
+
+def test_own_voice_is_recognised_as_echo():
+    said = ["The weather in Delhi is sunny today."]
+    assert is_echo("weather in Delhi is sunny", said)
+    assert not is_echo("open Chrome please", said)
+    assert not is_echo("sunny", said)  # a single word could be the owner
+
+
+# -- the listening loop, with a scripted microphone and fake Whisper models ------------------
+
+
+def seg(text):
+    return SimpleNamespace(text=text)
+
+
+class ScriptedMic:
+    """Plays a script of loud/quiet chunks, advancing a fake clock 80 ms per chunk."""
+
+    def __init__(self, ears, script):
+        self.ears = ears
+        self.chunks = []
+        for kind, count in script:
+            level = {"loud": 3000, "quiet": 50}[kind]
+            self.chunks += [np.full(CHUNK, level, np.int16)] * count
+        self.now = 1000.0
+        ears._clock = lambda: self.now
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, frames):
+        self.now += 0.08
+        if not self.chunks:
+            self.ears.running = False
+            return np.zeros((frames, 1), np.int16), False
+        return self.chunks.pop(0).reshape(-1, 1), False
+
+
+class FakeWhisper:
+    def __init__(self, *texts):
+        self.texts = list(texts)
+        self.calls = []
+
+    def transcribe(self, audio, **kwargs):
+        self.calls.append(kwargs)
+        return [seg(self.texts.pop(0) if self.texts else "")], None
+
+
+class FakeMouth:
+    def __init__(self):
+        self.said, self.stops = [], 0
+        self.speaking = False
+        self.last_spoke = 0.0
+
+    def say(self, text):
+        self.said.append(text)
+
+    def stop(self):
+        self.stops += 1
+
+    def wait(self, timeout=120.0):
+        return True
+
+    def echo(self, heard):
+        return is_echo(heard, self.said)
+
+
+def run_ears(script, wake_texts=(), stt_texts=(), mouth=None, setup=None):
+    mouth = mouth or FakeMouth()
+    commands = []
+    done = threading.Event()
+
+    def on_command(text):
+        commands.append(text)
+        done.set()
+
+    wake, stt = FakeWhisper(*wake_texts), FakeWhisper(*stt_texts)
+    ears = Ears(mouth, on_command, models=(wake, stt))
+    mic = ScriptedMic(ears, script)
+    ears.open_stream = lambda: mic
+    if setup:
+        setup(ears, mic, mouth)
+    ears.run()
+    done.wait(1)
+    return SimpleNamespace(ears=ears, mouth=mouth, commands=commands, wake=wake, stt=stt)
+
+
+def test_wake_word_then_command_in_one_breath():
+    r = run_ears([("quiet", 10), ("loud", 25), ("quiet", 20)], wake_texts=["IRA open"], stt_texts=["IRA, open Chrome."])
+    assert r.commands == ["open Chrome."]
+    assert "IRA" in r.wake.calls[0]["initial_prompt"]
+    assert r.ears.conversing and r.mouth.stops == 1  # saying "IRA" cuts off whatever IRA was saying
+
+
+def test_speech_without_the_wake_word_is_ignored():
+    r = run_ears([("quiet", 10), ("loud", 10), ("quiet", 20)], wake_texts=["what a goal"])
+    assert r.commands == [] and r.stt.calls == []
+
+
+def test_wake_word_alone_asks_what_they_want():
+    r = run_ears([("quiet", 10), ("loud", 6), ("quiet", 30)], wake_texts=["Ira"], stt_texts=["Ira."])
+    assert r.commands == [] and r.mouth.said == ["Yes?"] and r.ears.conversing
+
+
+def test_follow_up_needs_no_wake_word():
+    def setup(ears, mic, mouth):
+        ears.conversing = True
+        mouth.last_spoke = mic.now  # IRA just finished answering
+    r = run_ears([("quiet", 10), ("loud", 10), ("quiet", 20)], stt_texts=["and in Mumbai?"], setup=setup)
+    assert r.commands == ["and in Mumbai?"] and r.wake.calls == []
+
+
+def test_follow_up_window_closes():
+    def setup(ears, mic, mouth):
+        ears.conversing = True
+        mouth.last_spoke = mic.now - 30
+    r = run_ears([("quiet", 10), ("loud", 10), ("quiet", 20)], wake_texts=["and in Mumbai"], setup=setup)
+    assert r.commands == [] and len(r.wake.calls) == 1
+
+
+def test_stop_cuts_ira_off_and_ends_the_conversation():
+    def setup(ears, mic, mouth):
+        ears.conversing = True
+        mouth.last_spoke = mic.now
+    r = run_ears([("quiet", 10), ("loud", 6), ("quiet", 20)], stt_texts=["Stop."], setup=setup)
+    assert r.commands == [] and r.mouth.stops == 1 and not r.ears.conversing
+
+
+def test_ira_hearing_itself_is_ignored():
+    mouth = FakeMouth()
+    mouth.said.append("The weather in Delhi is sunny today.")
+    r = run_ears([("quiet", 10), ("loud", 25), ("quiet", 20)], wake_texts=["IRA"],
+                 stt_texts=["IRA the weather in Delhi is sunny today"], mouth=mouth)
+    assert r.commands == []
+
+
+def test_muted_mic_hears_nothing():
+    r = run_ears([("quiet", 5), ("loud", 25), ("quiet", 20)], wake_texts=["IRA"], stt_texts=["IRA open Chrome"],
+                 setup=lambda ears, mic, mouth: setattr(ears, "listening", False))
+    assert r.commands == [] and r.wake.calls == []
+
+
+def test_push_to_talk_listens_without_the_wake_word():
+    r = run_ears([("quiet", 3), ("loud", 15), ("quiet", 20)], stt_texts=["lock my laptop"],
+                 setup=lambda ears, mic, mouth: ears.wake())
+    assert r.commands == ["lock my laptop"] and r.wake.calls == []
+
+
+def test_ask_returns_the_spoken_answer():
+    mouth = FakeMouth()
+    answers = []
+    wake, stt = FakeWhisper(), FakeWhisper("Yes please.")
+    ears = Ears(mouth, lambda text: None, models=(wake, stt))
+    mic = ScriptedMic(ears, [("quiet", 10), ("loud", 8), ("quiet", 20)])
+    ears.open_stream = lambda: mic
+    # ask() runs on the command thread; the listening loop starts once the question is spoken.
+    asker = threading.Thread(target=lambda: answers.append(ears.ask("Do you want me to send it?", timeout=1)))
+    asker.start()
+    while ears._answers is None:
+        time.sleep(0.01)
+    ears.run()
+    asker.join(2)
+    assert answers == ["Yes please."] and mouth.said == ["Do you want me to send it?"]
+    assert wake.calls == []  # an answer needs no wake word
+
+
+def test_microphone_errors_are_retried(monkeypatch):
+    mouth = FakeMouth()
+    states = []
+    ears = Ears(mouth, lambda text: None, set_state=states.append, models=(FakeWhisper(), FakeWhisper()))
+    attempts = []
+
+    def broken_mic():
+        attempts.append(1)
+        if len(attempts) == 2:
+            ears.running = False
+        raise OSError("device unplugged")
+
+    ears.open_stream = broken_mic
+    monkeypatch.setattr(ears_module.time, "sleep", lambda seconds: None)
+    ears.run()
+    assert len(attempts) == 2 and "error" in states

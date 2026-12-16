@@ -1,0 +1,312 @@
+"""Always-on listening: say "IRA" and speak, no button needed.
+
+Ported from the "Ears" in OpenUltron (Apache 2.0, https://github.com/codeWithNitish01/OpenUltron).
+There is no ready-made offline detector for the word "IRA", so:
+
+1. a loudness gate that follows the room's noise level finds each burst of sound;
+2. the tiny Whisper model transcribes that short burst (about 0.3 s on the CPU) and a pattern
+   checks whether it starts with "IRA" (or a common mishearing of it);
+3. on a match, recording continues until the owner pauses, and the larger Whisper model
+   transcribes the whole utterance, so "IRA, open Chrome" works in one breath.
+
+For ``follow_up_s`` seconds after IRA answers, the owner can keep talking without the wake word.
+"Stop" (or "bas", "ruko", "chup"...) on its own cuts IRA off. Saying "IRA" while it speaks
+interrupts it. The mic hears the speakers, so while IRA talks only a much louder voice counts,
+and anything that is mostly IRA's own recent words is ignored.
+
+Settings: ``IRA_WAKE_MODEL`` (default ``tiny.en``), ``IRA_STT_MODEL`` (default ``base.en``;
+``small.en`` is more accurate and about 4x slower), ``IRA_MIC`` (part of the microphone's name),
+``IRA_WAKE_WORDS`` (extra spellings, separated by ``|``), ``IRA_FOLLOW_UP_SECONDS`` (default 8)
+and ``IRA_PAUSE_SECONDS`` (silence that ends a command, default 1.1).
+"""
+from __future__ import annotations
+
+import collections
+import logging
+import os
+import queue
+import re
+import threading
+import time
+from typing import Any, Callable, Protocol
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+SAMPLE_RATE = 16000
+CHUNK = 1280  # 80 ms
+
+# Speech-to-text spellings of "IRA". Add more with IRA_WAKE_WORDS if it misses you
+# (the log shows every "Wake check" with what Whisper heard).
+# Measured on six Edge voices (Indian, US, UK): the tiny model also writes "IRA" as EDA, Ida or ADA.
+# "ada" is left out because it woke IRA on "Ada Lovelace was..."; add it with IRA_WAKE_WORDS=ada.
+_IRA_SPELLINGS = ["ira", "iraa", "irah", "eira", "eyra", "ayra", "aira", "aera", "eera", "i ra", "i\\.r\\.a", "hira",
+                  "eda", "ida", "iia", "i\\.i\\.a"]
+# Tells the tiny model the word exists; this caught more wake words than hotwords="IRA" (23 vs 15 of 30).
+WAKE_HINT = "IRA is my assistant. IRA, open Chrome. Hey IRA."
+_GREETING = r"(?:hey|hi|hello|he|ok|okay|oye|o|hai)"
+_HALLUCINATION = re.compile(r"^\W*(thank you|thanks for watching|thanks|you|bye|okay|ok)?\W*$", re.I)
+_STOP = re.compile(r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|ruk jao|bas|chup|that's all|never ?mind)\b\W*$", re.I)
+_YES = re.compile(
+    r"^\W*(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|confirm|confirmed|haan|han|haa|ha|ji|haan ji|ji haan|"
+    r"theek hai|kar do|yes please|please do)\W*(please|ira|sir|ji)?\W*$", re.I)
+STT_HINTS = "IRA, Chrome, YouTube, Spotify, WhatsApp, Gmail, laptop, phone, volume, brightness, lock."
+_VIRTUAL_MIC = re.compile(r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I)
+
+
+def _wake_pattern() -> str:
+    extra = [w.strip() for w in os.getenv("IRA_WAKE_WORDS", "").split("|") if w.strip()]
+    return "(?:" + "|".join(_IRA_SPELLINGS + [re.escape(w) for w in extra]) + ")"
+
+
+def is_wake(heard: str) -> bool:
+    """True when the burst starts with "IRA", optionally after a greeting ("hey IRA")."""
+    return bool(re.match(r"^\W*(?:" + _GREETING + r"\W+)?" + _wake_pattern() + r"\b", heard, re.I))
+
+
+def strip_wake(text: str) -> str:
+    """Remove the wake word from the front of a command: "Hey IRA, open Chrome" -> "open Chrome"."""
+    return re.sub(r"^\W*(?:" + _GREETING + r"\W+)?" + _wake_pattern() + r"\b\W*", "", text, flags=re.I).strip()
+
+
+def is_hallucination(text: str) -> bool:
+    """Whisper's usual output for silence or noise."""
+    return bool(_HALLUCINATION.match(text))
+
+
+def is_stop(text: str) -> bool:
+    return bool(_STOP.match(text))
+
+
+def is_yes(text: str | None) -> bool:
+    return bool(text and _YES.match(text))
+
+
+def rms(chunk: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+
+
+class Stream(Protocol):
+    def read(self, frames: int) -> tuple[np.ndarray, bool]: ...
+
+
+class Transcriber(Protocol):
+    def transcribe(self, audio: np.ndarray, **kwargs: Any) -> tuple[Any, Any]: ...
+
+
+def pick_mic(wanted: str = "") -> int | None:
+    """The microphone to listen on: IRA_MIC by name, else the default, skipping virtual devices."""
+    import sounddevice as sd
+    index = os.getenv("SD_DEVICE_INDEX")
+    if index and index.lstrip("-").isdigit():
+        return int(index)
+    hostapis = sd.query_hostapis()
+    mme = next((i for i, h in enumerate(hostapis) if h["name"] == "MME"), None)
+    mics = [(i, d["name"]) for i, d in enumerate(sd.query_devices())
+            if d["max_input_channels"] > 0 and (mme is None or d["hostapi"] == mme)]
+    if wanted:
+        hit = next((i for i, name in mics if wanted.lower() in name.lower()), None)
+        if hit is not None:
+            return hit
+    default = sd.default.device[0]
+    if default is not None and default >= 0 and not _VIRTUAL_MIC.search(sd.query_devices(default)["name"]):
+        return default
+    return next((i for i, name in mics if not _VIRTUAL_MIC.search(name)), None)
+
+
+def load_models() -> tuple[Transcriber, Transcriber]:
+    from faster_whisper import WhisperModel
+    wake = WhisperModel(os.getenv("IRA_WAKE_MODEL", "tiny.en"), device="cpu", compute_type="int8", cpu_threads=2)
+    stt = WhisperModel(os.getenv("IRA_STT_MODEL", "base.en"), device="cpu", compute_type="int8")
+    return wake, stt
+
+
+class Ears:
+    """Listens on the mic on its own thread and hands each command to ``on_command``."""
+
+    def __init__(self, mouth: Any, on_command: Callable[[str], None],
+                 set_state: Callable[[str], None] = lambda state: None,
+                 on_heard: Callable[[str], None] = lambda text: None,
+                 models: tuple[Transcriber, Transcriber] | None = None,
+                 open_stream: Callable[[], Any] | None = None) -> None:
+        self.mouth = mouth
+        self.on_command = on_command
+        self.set_state = set_state
+        self.on_heard = on_heard
+        self.models = models
+        self.open_stream = open_stream or self._open_mic
+        self.follow_up_s = float(os.getenv("IRA_FOLLOW_UP_SECONDS", "8"))
+        self.pause_s = float(os.getenv("IRA_PAUSE_SECONDS", "1.1"))
+        self.listening = True     # False = the mic is muted from the UI
+        self.conversing = False   # True = follow-up questions need no wake word
+        self.running = True
+        self.manual_wake = threading.Event()  # push-to-talk: listen now, no wake word
+        self._answers: queue.Queue[str | None] | None = None
+        self._clock = time.time
+
+    # -- public -----------------------------------------------------------------------------
+
+    def start(self) -> threading.Thread:
+        thread = threading.Thread(target=self.run, daemon=True, name="ira-ears")
+        thread.start()
+        return thread
+
+    def wake(self) -> None:
+        """Listen for a command now, as if the owner had said "IRA"."""
+        self.manual_wake.set()
+
+    def ask(self, question: str, timeout: float = 8.0) -> str | None:
+        """Say ``question`` and return the owner's spoken answer (no wake word), or None."""
+        answers: queue.Queue[str | None] = queue.Queue()
+        self._answers = answers
+        try:
+            self.mouth.say(question)
+            self.mouth.wait()
+            try:
+                return answers.get(timeout=timeout + 20)  # +20: time to finish a long answer
+            except queue.Empty:
+                return None
+        finally:
+            self._answers = None
+
+    # -- the listening loop ------------------------------------------------------------------
+
+    def _open_mic(self):
+        import sounddevice as sd
+        device = pick_mic(os.getenv("IRA_MIC", ""))
+        stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="int16", blocksize=CHUNK, device=device)
+        logger.info("Listening on %s", sd.query_devices(device)["name"] if device is not None else "the default mic")
+        return stream
+
+    def run(self) -> None:
+        if self.models is None:
+            self.set_state("starting")
+            self.models = load_models()
+        wake, stt = self.models
+        while self.running:
+            try:
+                with self.open_stream() as stream:
+                    self._loop(stream, wake, stt)
+            except Exception:
+                if not self.running:
+                    return
+                logger.warning("Microphone error; retrying in 5 s", exc_info=True)
+                self.set_state("error")
+                time.sleep(5)
+                try:  # a dead stream (sleep, unplugged mic) leaves PortAudio broken; start it fresh
+                    import sounddevice as sd
+                    sd._terminate()
+                    sd._initialize()
+                except Exception:
+                    pass
+
+    def _read(self, stream: Stream) -> np.ndarray:
+        data = stream.read(CHUNK)[0]
+        return data[:, 0] if data.ndim > 1 else data
+
+    def _loop(self, stream: Stream, wake: Transcriber, stt: Transcriber) -> None:
+        noise = 300.0
+        # The 0.4 s before the trigger: the soft start of "I-ra" is under the loudness bar,
+        # and Whisper hears nothing without it.
+        pre: collections.deque[np.ndarray] = collections.deque(maxlen=5)
+        while self.running:
+            chunk = self._read(stream)
+            now = self._clock()
+            if self.manual_wake.is_set():
+                self.manual_wake.clear()
+                self.mouth.stop()
+                self.set_state("hearing")
+                self._hear(stream, stt, [chunk], noise, wake_word=True, voiced=False)
+                pre.clear()
+                continue
+            if not self.listening:
+                self.set_state("paused")
+                continue
+            level = rms(chunk)
+            speaking = self.mouth.speaking
+            follow = not speaking and (self._answers is not None
+                                       or (self.conversing and now - self.mouth.last_spoke < self.follow_up_s))
+            # While IRA talks (and for the room's echo just after) its own voice reaches the mic,
+            # so only a much louder voice counts.
+            echoing = speaking or now - self.mouth.last_spoke < 0.6
+            loud = level > max(noise * (6 if echoing else 3), 500)
+            if follow and loud:
+                self.set_state("hearing")
+                self._hear(stream, stt, [*pre, chunk], noise, wake_word=False)
+                pre.clear()
+            elif loud:
+                frames, quiet, peak = [chunk], 0, level
+                # Up to 1.6 s, or until 0.48 s of quiet. Staying in needs a lower bar than getting
+                # in: a quiet laptop mic dips below the trigger level mid-word.
+                while len(frames) < 20 and quiet < 6:
+                    c = self._read(stream)
+                    frames.append(c)
+                    lv = rms(c)
+                    peak = max(peak, lv)
+                    quiet = quiet + 1 if lv < max(noise * 1.8, 250) else 0
+                frames = [*pre, *frames]
+                pre.clear()
+                audio = np.concatenate(frames).astype(np.float32) / 32768.0
+                audio = np.concatenate([audio, np.zeros(SAMPLE_RATE // 4, np.float32)])  # clipped endings
+                if self._is_wake(wake, audio, peak, noise):
+                    self.mouth.stop()
+                    self.set_state("hearing")
+                    self._hear(stream, stt, frames, noise, wake_word=True)
+            else:
+                pre.append(chunk)
+                if not speaking:
+                    noise = noise * 0.98 + level * 0.02
+                self.set_state("speaking" if speaking else "follow" if follow else "idle")
+
+    def _is_wake(self, wake: Transcriber, audio: np.ndarray, peak: float, noise: float) -> bool:
+        segments, _ = wake.transcribe(audio, language="en", beam_size=1, initial_prompt=WAKE_HINT,
+                                      without_timestamps=True)
+        heard = " ".join(segment.text for segment in segments).strip()
+        hit = is_wake(heard)
+        # What was heard is only logged with IRA_VOICE_DEBUG=1, for tuning IRA_WAKE_WORDS.
+        shown = repr(heard[:80]) if os.getenv("IRA_VOICE_DEBUG") == "1" else f"{len(heard.split())} words"
+        logger.info("Wake check (%.1fs, peak %.0f, noise %.0f): %s -> %s",
+                    len(audio) / SAMPLE_RATE, peak, noise, shown, "WAKE" if hit else "no")
+        return hit
+
+    def _hear(self, stream: Stream, stt: Transcriber, frames: list[np.ndarray], noise: float, wake_word: bool,
+              voiced: bool = True) -> None:
+        """Record until the owner pauses, then transcribe. ``voiced``: ``frames`` already hold speech."""
+        start = last_voice = self._clock()
+        while self._clock() - start < 20:
+            chunk = self._read(stream)
+            frames.append(chunk)
+            if rms(chunk) > max(noise * 2.5, 400):
+                last_voice, voiced = self._clock(), True
+            if voiced and self._clock() - last_voice > self.pause_s:
+                break
+            if not voiced and self._clock() - start > 5:
+                break
+        audio = np.concatenate(frames).astype(np.float32) / 32768.0
+        self.set_state("thinking")
+        segments, _ = stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, initial_prompt=STT_HINTS)
+        text = strip_wake(" ".join(segment.text for segment in segments).strip())
+        logger.debug("Heard: %s", text[:200])
+        answers = self._answers
+        if answers is not None:  # IRA asked a question; this is the answer
+            answers.put(text or None)
+            return
+        if not text or is_hallucination(text):
+            if wake_word:  # "IRA" on its own: ask what they want, then listen without the wake word
+                self.conversing = True
+                self.mouth.say("Yes?")
+            self.set_state("idle")
+            return
+        if self.mouth.echo(text):
+            logger.info("Ignored: IRA's own voice")
+            self.set_state("idle")
+            return
+        if is_stop(text):
+            self.mouth.stop()
+            self.conversing = False
+            self.set_state("idle")
+            return
+        self.conversing = True
+        self.on_heard(text)
+        threading.Thread(target=self.on_command, args=(text,), daemon=True, name="ira-command").start()
