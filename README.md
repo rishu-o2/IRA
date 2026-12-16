@@ -9,7 +9,7 @@ IRA is the Windows device agent for IRA-OS. It captures push-to-talk speech, sen
 - **Reminders.** "IRA, remind me at 6 to call mum": IRA-OS keeps the reminder and, when it's due, tells the laptop to say it out loud (the `announce` capability) in IRA's voice.
 - **Screen reading: "IRA, what's on my screen?"** A screenshot is taken only when you ask on this laptop, shrunk, and read by a vision model running in [Ollama](https://ollama.com) on this laptop (`qwen3-vl:2b-instruct` by default, `IRA_VISION_MODEL` to change it). The screenshot never leaves the laptop: it is not sent to IRA-OS or Gemini, and the brain isn't even told the ability exists, so nothing in an email or web page can make IRA look at your screen. Without a graphics card reading the screen takes about 40 seconds (the model reading the image is the slow part).
 - Push-to-talk with **Ctrl+Shift+Space** in Electron or the **Push to talk** button still works, and **Mute mic** turns the always-on listener off.
-- A natural Microsoft Edge neural voice (Indian English by default, Hindi for Devanagari text). Replies are spoken sentence by sentence, the next one prepared while the current one plays. Without internet IRA uses the offline Windows voice.
+- A natural Microsoft Edge neural voice (expressive Indian English by default, Hindi for Devanagari text). A short reply is spoken in one go for natural intonation; a long one in pieces, the next prepared while the current one plays. Without internet IRA uses the offline Windows voice.
 - Local Faster-Whisper transcription: the wake word and speech never leave the laptop.
 - A connection to IRA-OS that stays open, so other devices can control this laptop ("lock my laptop" said to the phone). It reconnects with backoff, and requests fall back to a one-off WebSocket or HTTP call while it is down.
 - Allowlisted app and URL opening, volume set/mute, screen lock, media play/pause, and running-app listing. The laptop tells IRA-OS each capability's exact arguments.
@@ -46,7 +46,7 @@ The Electron app starts the backend with the repo's `.venv` when it exists (set 
 | `IRA_MIC` | default mic | Part of the microphone's name (`SD_DEVICE_INDEX` also works) |
 | `IRA_FOLLOW_UP_SECONDS` | `8` | How long you can keep talking without "IRA" after a reply |
 | `IRA_PAUSE_SECONDS` | `1.1` | Silence that ends a command |
-| `IRA_VOICE` | `en-IN-NeerjaNeural` | Edge voice (`edge-tts --list-voices` shows them all) |
+| `IRA_VOICE` | `en-IN-NeerjaExpressiveNeural` | Edge voice (`edge-tts --list-voices` shows them all) |
 | `IRA_HINDI_VOICE` | `hi-IN-SwaraNeural` | Voice for text in Devanagari |
 | `IRA_VOICE_RATE` / `IRA_VOICE_PITCH` | `+0%` / `+0Hz` | Speed and pitch of the voice |
 | `IRA_VOICE_ID_THRESHOLD` | `0.3` | How close a voice must be to yours (your voice usually scores 0.35-0.55, others about 0.1); the log shows each `Voice ID score` |

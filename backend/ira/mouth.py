@@ -5,7 +5,7 @@ the next sentence is synthesized while the current one plays, so long replies st
 have no gaps; ``stop()`` cuts IRA off mid-word. Edge voices need internet; without it, or with
 ``IRA_PRIVATE_VOICE=1``, IRA speaks with the offline Windows voice instead.
 
-Settings: ``IRA_VOICE`` (default ``en-IN-NeerjaNeural``), ``IRA_HINDI_VOICE`` (used for text in
+Settings: ``IRA_VOICE`` (default ``en-IN-NeerjaExpressiveNeural``, the owner's pick of five), ``IRA_HINDI_VOICE`` (used for text in
 Devanagari, default ``hi-IN-SwaraNeural``), ``IRA_VOICE_RATE`` (default ``+0%``) and
 ``IRA_VOICE_PITCH`` (default ``+0Hz``).
 """
@@ -52,6 +52,19 @@ def split_sentences(text: str) -> list[str]:
     return [s for s in merged if _WORD.search(s)]
 
 
+def chunk_reply(text: str, limit: int = 320) -> list[str]:
+    """Group sentences into pieces of up to ``limit`` characters, so a short reply is spoken in one
+    go (one natural intonation instead of resetting at every full stop) and a long one still starts
+    quickly. A single sentence longer than ``limit`` stays whole."""
+    chunks: list[str] = []
+    for sentence in split_sentences(text):
+        if chunks and len(chunks[-1]) + 1 + len(sentence) <= limit:
+            chunks[-1] = f"{chunks[-1]} {sentence}"
+        else:
+            chunks.append(sentence)
+    return chunks
+
+
 def _words(text: str) -> list[str]:
     return [w for w in _WORD.findall(text.lower()) if len(w) > 2]
 
@@ -68,7 +81,7 @@ def edge_synth(text: str) -> tuple[np.ndarray, int]:
     from faster_whisper.audio import decode_audio
 
     voice = (os.getenv("IRA_HINDI_VOICE", "hi-IN-SwaraNeural") if _DEVANAGARI.search(text)
-             else os.getenv("IRA_VOICE", "en-IN-NeerjaNeural"))
+             else os.getenv("IRA_VOICE", "en-IN-NeerjaExpressiveNeural"))
 
     async def grab() -> bytes:
         data = bytearray()
@@ -86,14 +99,36 @@ def edge_synth(text: str) -> tuple[np.ndarray, int]:
 
 
 class SoundDevicePlayer:
-    """Plays audio on the default speakers; ``stop`` interrupts playback at once."""
+    """Plays audio on the default speakers; ``stop`` interrupts playback at once.
+
+    ``level()`` is how loud the voice is right now (0-1), for the window's waveform.
+    """
+
+    def __init__(self) -> None:
+        self._playing: tuple[np.ndarray, int, float] | None = None
 
     def play(self, audio: np.ndarray, rate: int) -> None:
         import sounddevice as sd
-        sd.play(audio, rate)
-        sd.wait()
+        self._playing = (audio, rate, time.monotonic())
+        try:
+            sd.play(audio, rate)
+            sd.wait()
+        finally:
+            self._playing = None
+
+    def level(self) -> float:
+        playing = self._playing
+        if playing is None:
+            return 0.0
+        audio, rate, started = playing
+        at = int((time.monotonic() - started) * rate)
+        window = audio[max(0, at - rate // 40): at + rate // 40]  # 50 ms around now
+        if window.size == 0:
+            return 0.0
+        return float(min(1.0, np.sqrt(np.mean(np.square(window, dtype=np.float32))) * 5))
 
     def stop(self) -> None:
+        self._playing = None
         try:
             import sounddevice as sd
             sd.stop()
@@ -135,11 +170,12 @@ class Mouth:
 
     def __init__(self, synth: Callable[[str], tuple[np.ndarray, int]] | None = None,
                  player: SoundDevicePlayer | None = None, offline: OfflineVoice | None = None,
-                 private: bool | None = None) -> None:
+                 private: bool | None = None, chunk_limit: int = 320) -> None:
         self.synth = synth or edge_synth
         self.player = player or SoundDevicePlayer()
         self.offline = offline or OfflineVoice()
         self.private = os.getenv("IRA_PRIVATE_VOICE", "0") == "1" if private is None else private
+        self.chunk_limit = chunk_limit
         self.gen = 0
         self.busy = False
         self.last_spoke = 0.0
@@ -153,7 +189,7 @@ class Mouth:
 
     def say(self, text: str) -> None:
         """Queue a reply; it is spoken sentence by sentence."""
-        for sentence in split_sentences(text):
+        for sentence in chunk_reply(text, self.chunk_limit):
             with self._lock:
                 self._pending += 1
             self._todo.put((self.gen, sentence))
@@ -177,6 +213,11 @@ class Mouth:
                 return False
             time.sleep(0.05)
         return True
+
+    def level(self) -> float:
+        """How loud IRA is speaking right now, 0-1 (0 when silent or using the offline voice)."""
+        level = getattr(self.player, "level", None)
+        return level() if callable(level) else (0.5 if self.busy else 0.0)
 
     def echo(self, heard: str) -> bool:
         """True when the mic only caught IRA's own recent words (laptop mics have no echo cancelling)."""

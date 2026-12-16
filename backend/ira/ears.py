@@ -146,6 +146,7 @@ class Ears:
         self.enrolling = False     # learning the voice: take any voice, and keep the audio
         self._answers: queue.Queue[tuple[str | None, np.ndarray | None]] | None = None
         self._clock = time.time
+        self.level = 0.0  # how loud the mic is right now, 0-1, for the window's waveform
 
     # -- public -----------------------------------------------------------------------------
 
@@ -238,6 +239,7 @@ class Ears:
                 self.set_state("paused")
                 continue
             level = rms(chunk)
+            self.level = min(1.0, level / 4000)
             speaking = self.mouth.speaking
             follow = not speaking and (self._answers is not None
                                        or (self.conversing and now - self.mouth.last_spoke < self.follow_up_s))

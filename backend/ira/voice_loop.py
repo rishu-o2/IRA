@@ -78,6 +78,11 @@ class VoiceSession:
         self.heard = text
         self.updated = time.time()
 
+    def levels(self) -> dict[str, float]:
+        """How loud IRA's voice and the mic are right now (0-1), polled fast by the window."""
+        return {"speak": round(self.mouth.level(), 3) if hasattr(self.mouth, "level") else 0.0,
+                "mic": round(float(getattr(self.ears, "level", 0.0)), 3)}
+
     def snapshot(self) -> dict[str, Any]:
         state = self.state
         if state in {"idle", "follow"} and self.mouth.speaking:

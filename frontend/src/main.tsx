@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { HoloCore, type HoloState as CoreState } from "./HoloCore";
+import { HoloEntity, type EntityState as CoreState, type Levels } from "./HoloEntity";
 import "./styles.css";
  
 type FaceDetectorConstructor = new (options?: { fastMode?: boolean; maxDetectedFaces?: number }) => FaceDetector;
@@ -215,6 +215,8 @@ function App() {
   const [micOn, setMicOn] = useState(true);
   const [voiceId, setVoiceId] = useState<VoiceIdState | null>(null);
   const [coreState, setCoreState] = useState<CoreState>("off");
+  // How loud IRA and the mic are right now, read ~14 times a second for the hologram's waveform.
+  const levelsRef = useRef<Levels>({ speak: 0, mic: 0 });
   // The conversation, oldest first: what the owner said or typed, and what IRA answered.
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const heardRef = useRef("");
@@ -298,6 +300,14 @@ function App() {
     };
     void refreshVoice();
     const voiceTimer = window.setInterval(refreshVoice, 400);
+    const refreshLevels = async () => {
+      if (!alwaysOnVoiceRef.current) { levelsRef.current = { speak: 0, mic: 0 }; return; }
+      try {
+        const response = await backendFetch(`${backendURLRef.current}/voice/levels`);
+        if (response.ok) levelsRef.current = (await response.json()) as Levels;
+      } catch {}
+    };
+    const levelsTimer = window.setInterval(refreshLevels, 70);
  
     const loadVoices = () => {
       setVoices(window.speechSynthesis.getVoices());
@@ -353,6 +363,7 @@ function App() {
       stopPushToTalk?.();
       window.clearInterval(brainStatusTimer);
       window.clearInterval(voiceTimer);
+      window.clearInterval(levelsTimer);
       window.speechSynthesis.removeEventListener("voiceschanged", loadVoices);
       window.speechSynthesis.cancel();
       micStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -1196,27 +1207,20 @@ function App() {
     <main className={`holo core-${coreState}`} aria-label="IRA">
       <header className="holo-top">
         <div className="holo-title" data-text="IRA">IRA</div>
-        <div className="holo-status" aria-label="Status">
-          <span className={`tone-${brainTone}`} title="Connection to IRA-OS, the brain">◉ BRAIN {brainStatus === "connected" ? "LINKED" : brainStatus.toUpperCase()}</span>
-          {alwaysOnVoice ? (
-            <span className={micOn ? "tone-ok" : "tone-warn"} title="The always-on microphone">{micOn ? "◉ MIC LIVE" : "◌ MIC MUTED"}</span>
-          ) : null}
-          {voiceId ? (
-            <span className={voiceId.enrolled ? "tone-ok" : "tone-warn"}
-              title={voiceId.enrolled ? "IRA only obeys your voice" : "Anyone's voice is obeyed; use Learn voice"}>
-              {voiceId.enrolled ? "◉ VOICE ID LOCKED" : "◌ VOICE ID OPEN"}
-            </span>
-          ) : null}
-          {faceWorks ? <span className="tone-ok">◉ {faceStatus}</span> : null}
-          <HudClock />
-        </div>
+        <div className="holo-subtitle">INTELLIGENT RESPONSIVE ASSISTANT</div>
       </header>
 
       <section className="holo-stage">
+        <aside className="holo-readouts holo-readouts-left" aria-label="Time and laptop">
+          <HudClock />
+          <Readout label="BATTERY" value={<BatteryValue />} />
+          {faceWorks ? <Readout label="CAMERA" value={faceStatus} tone="ok" /> : null}
+        </aside>
+
         <div className="holo-projection">
-          <HoloCore state={coreState} />
+          <HoloEntity state={coreState} levels={levelsRef} />
           <div className="holo-readout" aria-live="polite">
-            <span className="holo-label" data-text={coreLabel}>{coreLabel}</span>
+            <span className="holo-label">{coreLabel}</span>
             <span className="holo-detail">{coreDetail}</span>
           </div>
           {voiceId?.enrolling ? (
@@ -1228,25 +1232,13 @@ function App() {
           ) : null}
         </div>
 
-        <div className="holo-feed" role="log" aria-live="polite" aria-label="Conversation with IRA">
-          <div className="holo-feed-inner">
-            {messages.length === 0 ? (
-              <div className="feed-empty">
-                <p>Say <b>“IRA”</b> and ask anything.</p>
-                <p>Or press <b>Ctrl+Shift+Space</b>, or type below.</p>
-                <p className="feed-hints">“weather in Delhi?” · “remind me at 6” · “what’s on my screen?” · “check my email”</p>
-              </div>
-            ) : (
-              messages.map((m) => (
-                <div key={m.id} className={`line line-${m.who}`}>
-                  <span className="line-meta">{m.who === "you" ? "YOU" : "IRA"} <i>{m.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</i></span>
-                  <p>{m.text}</p>
-                </div>
-              ))
-            )}
-            <div ref={logEndRef} />
-          </div>
-        </div>
+        <aside className="holo-readouts holo-readouts-right" aria-label="Status">
+          <Readout label="BRAIN" value={brainStatus === "connected" ? "LINKED" : brainStatus.toUpperCase()} tone={brainTone} />
+          {voiceId ? (
+            <Readout label="VOICE ID" value={voiceId.enrolled ? "LOCKED TO YOU" : "OPEN TO ANYONE"} tone={voiceId.enrolled ? "ok" : "warn"} />
+          ) : null}
+          {alwaysOnVoice ? <Readout label="MIC" value={micOn ? "LIVE" : "MUTED"} tone={micOn ? "ok" : "warn"} /> : null}
+        </aside>
       </section>
 
       <form className="holo-input" onSubmit={submitTypedCommand}>
@@ -1285,6 +1277,32 @@ function App() {
   );
 }
 
+function Readout({ label, value, tone }: { label: string; value: React.ReactNode; tone?: "ok" | "warn" | "bad" }) {
+  return (
+    <div className={`readout ${tone ? `tone-${tone}` : ""}`}>
+      <span className="readout-label">{label}</span>
+      <span className="readout-value">{value}</span>
+    </div>
+  );
+}
+
+function BatteryValue() {
+  const [battery, setBattery] = useState<{ level: number; charging: boolean } | null>(null);
+  useEffect(() => {
+    let manager: any = null;
+    const update = () => manager && setBattery({ level: manager.level, charging: manager.charging });
+    (navigator as any).getBattery?.().then((b: any) => {
+      manager = b;
+      update();
+      b.addEventListener("levelchange", update);
+      b.addEventListener("chargingchange", update);
+    }).catch(() => {});
+    return () => { manager?.removeEventListener?.("levelchange", update); manager?.removeEventListener?.("chargingchange", update); };
+  }, []);
+  if (!battery) return <>—</>;
+  return <>{Math.round(battery.level * 100)}%{battery.charging ? " · CHARGING" : ""}</>;
+}
+
 function HudClock() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -1292,9 +1310,17 @@ function HudClock() {
     return () => window.clearInterval(timer);
   }, []);
   return (
-    <span className="holo-clock" aria-label="Time">
-      {now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
-    </span>
+    <>
+      <div className="readout readout-time" aria-label="Time">
+        <span className="readout-label">TIME</span>
+        <span className="readout-big">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
+        <span className="readout-small">{now.toLocaleTimeString([], { second: "2-digit" }).padStart(2, "0")} SEC</span>
+      </div>
+      <div className="readout">
+        <span className="readout-label">DATE</span>
+        <span className="readout-value">{now.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }).toUpperCase()}</span>
+      </div>
+    </>
   );
 }
 

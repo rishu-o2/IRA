@@ -49,7 +49,7 @@ def numbered_synth(text):
 
 def test_sentences_play_in_order_and_wait_returns():
     player = FakePlayer()
-    mouth = Mouth(synth=numbered_synth, player=player, offline=FakeOffline(), private=False)
+    mouth = Mouth(synth=numbered_synth, player=player, offline=FakeOffline(), private=False, chunk_limit=1)
     mouth.say("Sentence 1. Sentence 2. Sentence 3.")
     assert mouth.wait(5)
     assert player.played == [0.1, 0.2, 0.3]
@@ -60,7 +60,7 @@ def test_sentences_play_in_order_and_wait_returns():
 def test_stop_drops_the_rest_of_the_reply():
     hold = threading.Event()
     player = FakePlayer(hold=hold)
-    mouth = Mouth(synth=numbered_synth, player=player, offline=FakeOffline(), private=False)
+    mouth = Mouth(synth=numbered_synth, player=player, offline=FakeOffline(), private=False, chunk_limit=1)
     mouth.say("Sentence 1. Sentence 2. Sentence 3.")
     while not player.played:
         time.sleep(0.01)
@@ -74,7 +74,7 @@ def test_offline_voice_is_used_without_internet():
         raise OSError("no network")
 
     offline = FakeOffline()
-    mouth = Mouth(synth=no_internet, player=FakePlayer(), offline=offline, private=False)
+    mouth = Mouth(synth=no_internet, player=FakePlayer(), offline=offline, private=False, chunk_limit=1)
     mouth.say("Hello. I am offline.")
     assert mouth.wait(5)
     assert offline.spoken == ["Hello.", "I am offline."]
@@ -87,3 +87,22 @@ def test_private_voice_never_goes_online():
     mouth.say("Keep this local.")
     assert mouth.wait(5)
     assert calls == [] and offline.spoken == ["Keep this local."]
+
+
+def test_short_replies_are_spoken_in_one_go():
+    from ira.mouth import chunk_reply
+    assert chunk_reply("It's 20 degrees in Delhi. Anything else?") == ["It's 20 degrees in Delhi. Anything else?"]
+    long = " ".join(f"This is sentence number {i} of a long answer." for i in range(20))
+    chunks = chunk_reply(long, 120)
+    assert len(chunks) > 1 and all(len(c) <= 120 for c in chunks) and " ".join(chunks) == long
+
+
+def test_speaking_level_follows_the_audio_being_played():
+    from ira.mouth import SoundDevicePlayer
+    player = SoundDevicePlayer()
+    assert player.level() == 0.0
+    loud = np.full(24000, 0.3, np.float32)
+    player._playing = (loud, 24000, time.monotonic())
+    assert 0.9 < player.level() <= 1.0
+    player._playing = (np.zeros(24000, np.float32), 24000, time.monotonic())
+    assert player.level() == 0.0

@@ -58,7 +58,9 @@ body { background: var(--void); color: var(--text); font-family: var(--sans); ov
 
 /* -- top: projected title and status text ------------------------------------------------- */
 
-.holo-top { display: flex; align-items: center; justify-content: space-between; gap: 18px; z-index: 1; }
+.holo-top { display: flex; align-items: baseline; gap: 22px; z-index: 1; }
+
+.holo-subtitle { font-family: var(--mono); font-size: 11px; letter-spacing: 0.42em; color: var(--muted); }
 
 .holo-title {
   position: relative;
@@ -102,10 +104,45 @@ body { background: var(--void); color: var(--text); font-family: var(--sans); ov
 
 .holo-stage {
   display: grid;
-  grid-template-columns: minmax(320px, 1.15fr) minmax(320px, 1fr);
-  gap: 24px;
+  grid-template-columns: minmax(150px, 1fr) minmax(360px, 3.2fr) minmax(150px, 1fr);
+  gap: 10px;
   min-height: 0;
 }
+
+/* Iron Man style readouts flanking the projection, each with a line reaching towards her */
+.holo-readouts { display: flex; flex-direction: column; justify-content: center; gap: 30px; z-index: 1; }
+.holo-readouts-left { align-items: flex-end; text-align: right; }
+.holo-readouts-right { align-items: flex-start; text-align: left; }
+
+.readout {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0;
+  color: var(--holo);
+  animation: materialise 0.8s ease-out both;
+}
+.readout::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 70px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--glow), transparent);
+}
+.holo-readouts-left .readout::after { left: calc(100% + 12px); }
+.holo-readouts-right .readout::after { right: calc(100% + 12px); transform: scaleX(-1); }
+.holo-readouts-left .readout:nth-child(2) { margin-right: 26px; }
+.holo-readouts-right .readout:nth-child(2) { margin-left: 26px; }
+
+.readout-label { font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.35em; color: var(--muted); }
+.readout-value { font-family: var(--mono); font-size: 14px; letter-spacing: 0.14em; text-shadow: 0 0 10px currentColor; }
+.readout-big { font-family: var(--mono); font-size: 38px; letter-spacing: 0.06em; line-height: 1; color: var(--text); text-shadow: 0 0 14px var(--glow); }
+.readout-small { font-family: var(--mono); font-size: 11px; letter-spacing: 0.25em; color: var(--muted); }
+.readout.tone-ok { color: var(--ok); }
+.readout.tone-warn { color: var(--warn); }
+.readout.tone-bad { color: var(--bad); }
 
 .holo-projection { position: relative; display: flex; flex-direction: column; align-items: center; min-height: 0; }
 
@@ -290,7 +327,9 @@ body { background: var(--void); color: var(--text); font-family: var(--sans); ov
 }
 
 @media (max-width: 900px) {
-  .holo-stage { grid-template-columns: 1fr; grid-template-rows: 1.2fr 1fr; }
+  .holo-stage { grid-template-columns: 1fr; grid-template-rows: auto 1fr auto; }
+  .holo-readouts { flex-direction: row; justify-content: center; gap: 22px; }
+  .readout::after { display: none; }
   .holo-feed-inner { transform: none; }
   .holo-input { flex-direction: column; gap: 10px; }
   .holo-field { width: 100%; }
