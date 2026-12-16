@@ -79,6 +79,9 @@ class IRAAssistant:
         reply = frame["reply"]
         logger.debug("Brain request completed in %.0f ms", (time.perf_counter() - started) * 1000)
         actions = frame.get("actions", [])
+        if isinstance(actions, list):
+            # Only the laptop itself may mark an action as asked for here (local-only actions).
+            actions = [{k: v for k, v in a.items() if k != "source"} if isinstance(a, dict) else a for a in actions]
         confirmations = frame.get("confirmations", [])
         return AssistantResponse(reply, actions=actions if isinstance(actions, list) else [],
                                  confirmations=confirmations if isinstance(confirmations, list) else [])

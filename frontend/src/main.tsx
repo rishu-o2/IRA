@@ -878,7 +878,7 @@ function App() {
       await speak(response.text);
       if (response.action_token) {
         const execution = await sendJsonToBackend<{ action_token: string }, { results?: string[] }>(
-          "/execute", { action_token: response.action_token }, 45000
+          "/execute", { action_token: response.action_token }, 150000
         );
         if (execution.results?.length) await speak(execution.results.join(" "));
       }

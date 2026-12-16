@@ -26,6 +26,9 @@ class Capability:
     handler: Callable[..., str]
     schema: dict[str, type]
     ranges: dict[str, tuple[int | float, int | float]] | None = None
+    # Only for requests the owner made on this laptop (instant commands): never offered to
+    # IRA-OS, and refused when an action comes from the brain or another device.
+    local_only: bool = False
 
     def validate(self, args: Any) -> dict[str, Any]:
         if not isinstance(args, dict) or set(args) != set(self.schema):
@@ -154,6 +157,14 @@ def _battery_status() -> str:
     return actions.get_battery_status()
 
 
+def _read_screen(question: str) -> str:
+    from .screen import ScreenError, describe
+    try:
+        return describe(question)
+    except ScreenError as exc:
+        raise actions.ActionError(str(exc)) from exc
+
+
 # Speaks a message out loud. The voice session sets this to its own voice when it starts;
 # without it, the offline Windows voice is used.
 _announcer: Callable[[str], None] | None = None
@@ -204,6 +215,7 @@ CAPABILITIES: dict[str, Capability] = {
     "set_brightness": Capability(_set_brightness, {"level": int}, {"level": (0, 100)}),
     "battery_status": Capability(_battery_status, {}),
     "announce": Capability(_announce, {"text": str}),
+    "read_screen": Capability(_read_screen, {"question": str}, local_only=True),
     "lock_screen": Capability(_lock_screen, {}),
     "media_play_pause": Capability(_media_play_pause, {}),
     "list_running_apps": Capability(_list_running_apps, {}),
@@ -255,6 +267,8 @@ class ActionExecutor:
             if capability is None:
                 label = capability_name[:80] if isinstance(capability_name, str) else "invalid"
                 return False, f"Refused unknown capability: {label}."
+            if capability.local_only and action.get("source") != "local":
+                return False, f"Refused {capability_name}: it only runs when asked on this laptop."
             args = capability.validate(action.get("args", {}))
             # The local sensitive list always asks here, even if the brain says the owner already agreed.
             requires_confirmation = action.get("requires_confirmation") is True or _requires_local_confirmation(capability_name)
@@ -273,6 +287,8 @@ def brain_capabilities() -> list[dict[str, Any]]:
     """Describe every capability with its exact arguments, in the IRA-OS hello format."""
     described = []
     for name, capability in CAPABILITIES.items():
+        if capability.local_only:
+            continue  # the brain never learns about these
         args: dict[str, Any] = {}
         for arg, kind in capability.schema.items():
             spec: dict[str, Any] = {"type": _TYPE_NAMES[kind]}

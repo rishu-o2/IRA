@@ -90,4 +90,4 @@ def test_instant_commands_skip_the_brain():
     assistant = IRAAssistant(brain_client=NoBrain())
     assert assistant.handle("what time is it").text.startswith("It's ")
     response = assistant.handle("volume up")
-    assert response.actions == [{"device": "windows-laptop", "capability": "volume_up", "args": {}}]
+    assert response.actions == [{"device": "windows-laptop", "capability": "volume_up", "args": {}, "source": "local"}]

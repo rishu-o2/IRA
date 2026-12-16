@@ -56,6 +56,10 @@ def _level(capability: str):
     return build
 
 
+def _screen(match, now):
+    return ("Let me look at your screen.", "read_screen", {"question": match.string})
+
+
 def _open(match, now):
     name = re.sub(r"^(?:the|my)\s+|\s+(?:app|application)$", "", match.group(1).strip())
     return ("", "open_app", {"app_name": name}) if name in APP_ALIASES else None
@@ -80,6 +84,9 @@ _RULES: list[tuple[re.Pattern[str], Callable]] = [(re.compile(p, re.I), f) for p
     (r"lock(?: the| my)?(?: laptop| pc| computer| screen| system)?", _do("lock_screen")),
     (r"(?:how much |what(?:'s| is) (?:the |my )?)?battery(?: level| status| percentage)?(?: is)?(?: left)?|"
      r"is (?:the |my )?laptop charging", _do("battery_status")),
+    (r"(?:what(?:'s| is)|what do you see) on (?:my|the) screen|(?:read|look at|describe|check) (?:my|the) screen|"
+     r"what am i looking at|(?:what|who) is this on (?:my|the) screen|"
+     r"(?:read|summari[sz]e|explain) (?:this|what's on (?:my|the) screen)(?: for me)?", _screen),
     (r"(?:open|launch|start|run)\s+(.+)", _open),
 ]]
 
@@ -99,6 +106,7 @@ def instant_reply(text: str, device_id: str, now: datetime | None = None):
         if result is None:
             return None  # e.g. an app that isn't on the allowlist: let the brain explain
         reply, capability, args = result
-        actions = [{"device": device_id, "capability": capability, "args": args}] if capability else []
+        # "source": the owner asked on this laptop, which local-only actions require.
+        actions = [{"device": device_id, "capability": capability, "args": args, "source": "local"}] if capability else []
         return AssistantResponse(reply, actions=actions)
     return None
