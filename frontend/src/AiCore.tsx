@@ -61,7 +61,7 @@ export function AiCore({ state, levels }: { state: CoreState; levels: React.Muta
     // -- the particle core ------------------------------------------------------------------
     const core = new THREE.Group();
     scene.add(core);
-    const N = 5200, RADIUS = 1.2;
+    const N = 2400, RADIUS = 1.2;
     const dir = new Float32Array(N * 3), shell = new Float32Array(N), seed = new Float32Array(N);
     for (let i = 0; i < N; i++) {
       const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = Math.sqrt(1 - u * u);
@@ -73,9 +73,21 @@ export function AiCore({ state, levels }: { state: CoreState; levels: React.Muta
     const dustGeometry = new THREE.BufferGeometry();
     dustGeometry.setAttribute("position", new THREE.BufferAttribute(dust, 3));
     const dustShade = new Float32Array(N * 3);
-    for (let i = 0; i < N; i++) dustShade.fill(0.55 + Math.random() * 0.45, i * 3, i * 3 + 3);
+    for (let i = 0; i < N; i++) dustShade.fill(0.7 + Math.random() * 0.3, i * 3, i * 3 + 3);
     dustGeometry.setAttribute("color", new THREE.BufferAttribute(dustShade, 3));
-    const dustMaterial = track(new THREE.PointsMaterial({ ...additive(1), size: 0.045, map: sprite, vertexColors: true }));
+    // a sharp dot texture (not the soft glow) so each particle reads as a crisp point of light
+    const dotCanvas = document.createElement("canvas");
+    dotCanvas.width = dotCanvas.height = 32;
+    const dctx = dotCanvas.getContext("2d")!;
+    const dg = dctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+    dg.addColorStop(0, "rgba(255,255,255,1)");
+    dg.addColorStop(0.35, "rgba(255,255,255,0.95)");
+    dg.addColorStop(0.55, "rgba(255,255,255,0.25)");
+    dg.addColorStop(1, "rgba(255,255,255,0)");
+    dctx.fillStyle = dg;
+    dctx.fillRect(0, 0, 32, 32);
+    const dotTexture = new THREE.CanvasTexture(dotCanvas);
+    const dustMaterial = track(new THREE.PointsMaterial({ ...additive(1), size: 0.16, map: dotTexture, vertexColors: true }));
     core.add(new THREE.Points(dustGeometry, dustMaterial));
 
     // the arc-reactor heart: a white-hot centre, a coloured glow and a small spinning lattice
@@ -281,10 +293,10 @@ export function AiCore({ state, levels }: { state: CoreState; levels: React.Muta
       // projected-light flicker
       flicker += ((Math.random() < 0.012 ? 0.55 : 0.93 + Math.random() * 0.07) - flicker) * 0.5;
       const b = shown.bright * flicker;
-      dustMaterial.opacity = Math.min(1, 0.95 * b);
+      dustMaterial.opacity = Math.min(1, 1.0 * b);
       heartMaterial.opacity = Math.min(1, 0.85 * b);
-      glowMaterial.opacity = 0.5 * b;
-      haloMaterial.opacity = 0.14 * b;
+      glowMaterial.opacity = 0.32 * b;   // a softer glow, so the particles aren't washed out
+      haloMaterial.opacity = 0.09 * b;
       latticeMaterial.opacity = 0.45 * b;
       waveMaterial.opacity = 0.85 * b;
       layers.forEach((l) => l.parts.forEach((p) => { p.material.opacity = p.opacity * b; }));
@@ -299,6 +311,7 @@ export function AiCore({ state, levels }: { state: CoreState; levels: React.Muta
       window.removeEventListener("pointermove", onMove);
       renderer.dispose();
       sprite.dispose();
+      dotTexture.dispose();
       scene.traverse((o) => {
         const mesh = o as THREE.Mesh;
         mesh.geometry?.dispose?.();
