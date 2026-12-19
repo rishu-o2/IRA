@@ -100,6 +100,8 @@ class VoiceSession:
 
     def start(self) -> None:
         self.ears.start()
+        from .watch import BatteryWatch
+        BatteryWatch(self.say).start()   # IRA warns about a low battery without being asked
 
     def stop(self) -> None:
         self.ears.running = False
