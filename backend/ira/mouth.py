@@ -52,13 +52,23 @@ def split_sentences(text: str) -> list[str]:
     return [s for s in merged if _WORD.search(s)]
 
 
+QUICK_START = 120  # replies longer than this start with their first sentence alone
+
+
 def chunk_reply(text: str, limit: int = 320) -> list[str]:
     """Group sentences into pieces of up to ``limit`` characters, so a short reply is spoken in one
     go (one natural intonation instead of resetting at every full stop) and a long one still starts
-    quickly. A single sentence longer than ``limit`` stays whole."""
+    quickly. A single sentence longer than ``limit`` stays whole.
+
+    A reply longer than ``QUICK_START`` characters begins with its first sentence alone: the voice
+    service needs about 1.5 s for one sentence but 5 s or more for a paragraph, and the rest is
+    made while the first sentence plays.
+    """
+    sentences = split_sentences(text)
     chunks: list[str] = []
-    for sentence in split_sentences(text):
-        if chunks and len(chunks[-1]) + 1 + len(sentence) <= limit:
+    head = len(text) > QUICK_START and len(sentences) > 1
+    for i, sentence in enumerate(sentences):
+        if chunks and not (head and i == 1) and len(chunks[-1]) + 1 + len(sentence) <= limit:
             chunks[-1] = f"{chunks[-1]} {sentence}"
         else:
             chunks.append(sentence)

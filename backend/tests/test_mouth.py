@@ -106,3 +106,12 @@ def test_speaking_level_follows_the_audio_being_played():
     assert 0.9 < player.level() <= 1.0
     player._playing = (np.zeros(24000, np.float32), 24000, time.monotonic())
     assert player.level() == 0.0
+
+
+def test_a_long_reply_starts_with_its_first_sentence_alone():
+    from ira.mouth import chunk_reply
+    long = "It's 16 degrees in Phagwara right now. It's quite overcast out there, with a high of 17 today. Only a 6 percent chance of rain. Tomorrow looks foggy."
+    chunks = chunk_reply(long)
+    assert chunks[0] == "It's 16 degrees in Phagwara right now."
+    assert len(chunks) == 2 and " ".join(chunks) == long
+    assert chunk_reply("Sure. Opening Chrome.") == ["Sure. Opening Chrome."]  # short replies stay whole
