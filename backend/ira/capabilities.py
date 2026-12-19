@@ -153,6 +153,11 @@ def _set_brightness(level: int) -> str:
     return actions.set_brightness(level)
 
 
+def _status_report() -> str:
+    from . import diagnostics
+    return diagnostics.report()
+
+
 def _battery_status() -> str:
     return actions.get_battery_status()
 
@@ -214,6 +219,7 @@ CAPABILITIES: dict[str, Capability] = {
     "media_previous": Capability(_media_previous, {}),
     "set_brightness": Capability(_set_brightness, {"level": int}, {"level": (0, 100)}),
     "battery_status": Capability(_battery_status, {}),
+    "status_report": Capability(_status_report, {}),
     "announce": Capability(_announce, {"text": str}),
     "read_screen": Capability(_read_screen, {"question": str}, local_only=True),
     "lock_screen": Capability(_lock_screen, {}),
@@ -314,6 +320,7 @@ DESCRIPTIONS = {
     "media_previous": "Go back to the previous track",
     "set_brightness": "Set the laptop screen's brightness in percent",
     "battery_status": "Tell the laptop's battery level and whether it is charging",
+    "status_report": "Full status report / diagnostics of the laptop: processor, memory, disks, battery, network, problems",
     "announce": "Say a short message out loud on the laptop (reminders use this)",
     "lock_screen": "Lock the laptop",
     "media_play_pause": "Play or pause the current media",
