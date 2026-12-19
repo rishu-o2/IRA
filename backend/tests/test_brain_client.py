@@ -148,3 +148,26 @@ def test_device_end_to_end_reply_and_volume_action(monkeypatch):
             assert results == ["Volume set to 30%."]
 
     run(scenario())
+
+
+def test_hear_posts_the_recording_and_returns_the_text(monkeypatch):
+    import io
+    import json as _json
+    from ira import brain_client as bc
+    seen = {}
+
+    def fake_urlopen(request, timeout=0):
+        seen.update(url=request.full_url, auth=request.headers["Authorization"], body=_json.loads(request.data))
+        return io.BytesIO(_json.dumps({"text": "आज मौसम कैसा है?"}).encode("utf-8"))
+
+    monkeypatch.setattr(bc, "urlopen", fake_urlopen)
+    client = bc.BrainClient(url="ws://127.0.0.1:8765/v1/device", token="t" * 16, device_id="laptop")
+    assert client.hear(b"RIFF....WAVE") == "आज मौसम कैसा है?"
+    assert seen["url"] == "http://127.0.0.1:8765/v1/hear" and seen["auth"] == "Bearer " + "t" * 16
+    assert seen["body"]["device_id"] == "laptop" and seen["body"]["audio"]
+
+    def down(request, timeout=0):
+        raise OSError("refused")
+
+    monkeypatch.setattr(bc, "urlopen", down)
+    assert client.hear(b"RIFF....WAVE") is None

@@ -48,6 +48,11 @@ WAKE_HINT = "IRA is my assistant. IRA, open Chrome. Hey IRA."
 _GREETING = r"(?:hey|hi|hello|he|ok|okay|oye|o|hai)"
 _HALLUCINATION = re.compile(r"^\W*(thank you|thanks for watching|thanks|you|bye|okay|ok)?\W*$", re.I)
 _STOP = re.compile(r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|ruk jao|bas|chup|that's all|never ?mind)\b\W*$", re.I)
+# Hindi in its own script has its own separators: Devanagari vowel signs are not "word characters".
+_SEP = r"[\s,.!?।]"
+_STOP_HI = re.compile(rf"^{_SEP}*(रुको|रुक जाओ|बस|बस करो|चुप|चुप रहो|रहने दो){_SEP}*$")
+_YES_HI = re.compile(rf"^{_SEP}*(हाँ|हां|हा|जी|जी हाँ|जी हां|हाँ जी|हां जी|ठीक है|ठीक|कर दो|भेज दो|भेजो|बिल्कुल|ज़रूर|जरूर)"
+                     rf"({_SEP}+(हाँ|हां|जी|भेज दो|कर दो|इरा))*{_SEP}*$")
 _YES = re.compile(
     r"^\W*(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|confirm|confirmed|haan|han|haa|ha|ji|haan ji|ji haan|"
     r"theek hai|kar do|yes please|please do)\W*(please|ira|sir|ji)?\W*$", re.I)
@@ -80,11 +85,24 @@ def is_hallucination(text: str) -> bool:
 
 
 def is_stop(text: str) -> bool:
-    return bool(_STOP.match(text))
+    return bool(_STOP.match(text) or _STOP_HI.match(text))
 
 
 def is_yes(text: str | None) -> bool:
-    return bool(text and _YES.match(text))
+    return bool(text and (_YES.match(text) or _YES_HI.match(text)))
+
+
+def to_wav(audio: np.ndarray) -> bytes:
+    """Mono float audio at SAMPLE_RATE as a 16-bit WAV file."""
+    import io
+    import wave
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_RATE)
+        w.writeframes((np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16).tobytes())
+    return out.getvalue()
 
 
 def rms(chunk: np.ndarray) -> float:
@@ -133,8 +151,12 @@ class Ears:
                  set_state: Callable[[str], None] = lambda state: None,
                  on_heard: Callable[[str], None] = lambda text: None,
                  models: tuple[Transcriber, Transcriber] | None = None,
-                 open_stream: Callable[[], Any] | None = None, voice_id: Any = None) -> None:
+                 open_stream: Callable[[], Any] | None = None, voice_id: Any = None,
+                 hear_remote: Callable[[bytes], str | None] | None = None) -> None:
         self.mouth = mouth
+        # Hindi: the Whisper models here know only English, so the brain writes down what was said
+        # (WAV bytes -> text, or None when it can't). IRA_HINDI=0 keeps everything on this laptop.
+        self.hear_remote = hear_remote if os.getenv("IRA_HINDI", "1").strip() != "0" else None
         self.on_command = on_command
         self.set_state = set_state
         self.on_heard = on_heard
@@ -307,8 +329,16 @@ class Ears:
                 break
         audio = np.concatenate(frames).astype(np.float32) / 32768.0
         self.set_state("thinking")
-        segments, _ = stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, initial_prompt=STT_HINTS)
-        text = strip_wake(" ".join(segment.text for segment in segments).strip())
+        text = None
+        if self.hear_remote is not None:
+            try:
+                text = self.hear_remote(to_wav(audio))
+            except Exception:
+                logger.debug("The brain could not write down the recording", exc_info=True)
+        if text is None:  # no brain, or it couldn't: this laptop's own speech-to-text (English only)
+            segments, _ = stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, initial_prompt=STT_HINTS)
+            text = " ".join(segment.text for segment in segments)
+        text = strip_wake(text.strip())
         logger.debug("Heard: %s", text[:200])
         answers = self._answers
         if answers is not None:  # IRA asked a question; this is the answer

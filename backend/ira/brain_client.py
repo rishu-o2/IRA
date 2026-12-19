@@ -127,6 +127,29 @@ class BrainClient:
             payload["platform"] = self.platform
         return payload
 
+    def hear(self, wav: bytes, timeout: float = 8.0) -> str | None:
+        """What is said in a short WAV recording, Hindi or English, written down by the brain.
+
+        The brain sends the recording to Gemini. None when the brain can't say (offline, an older
+        brain, too slow): the caller then uses its own speech-to-text, which knows only English.
+        """
+        import base64
+        if not self.token:
+            return None
+        for url in self.urls:
+            endpoint = url.replace("wss://", "https://", 1).replace("ws://", "http://", 1).removesuffix("/v1/device") + "/v1/hear"
+            body = json.dumps({"audio": base64.b64encode(wav).decode("ascii"), "device_id": self.device_id}).encode("utf-8")
+            request = Request(endpoint, data=body, method="POST",
+                              headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
+            try:
+                with urlopen(request, timeout=timeout) as response:
+                    text = json.loads(response.read().decode("utf-8")).get("text")
+                if isinstance(text, str):
+                    return text
+            except (URLError, OSError, ValueError):
+                continue
+        return None
+
     async def confirm(self, confirmation_id: str, approve: bool) -> dict[str, Any]:
         """Answer a confirmation IRA-OS asked for (a risky action on another device)."""
         if self.link is not None and self.link.connected:
