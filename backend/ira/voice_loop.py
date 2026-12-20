@@ -45,7 +45,8 @@ class VoiceSession:
         self.mouth = mouth or Mouth()
         self.voice_id = voice_id or VoiceID()
         self.ears = ears or Ears(self.mouth, self.handle_command, set_state=self._set_state, on_heard=self._heard,
-                                 voice_id=self.voice_id)
+                                 voice_id=self.voice_id,
+                                 hear_remote=getattr(getattr(assistant, "brain_client", None), "hear", None))
         self.enroll_step = 0  # 1-3 while the owner is reading the sentences, else 0
         self.enroll_message = ""
         self.state = "starting"

@@ -288,3 +288,49 @@ def test_voice_setup_hears_any_voice_and_keeps_the_audio():
     asker.join(2)
     heard, audio = got[0]
     assert heard == "what's the weather like today?" and audio is not None and len(audio) > 16000
+
+
+# -- Hindi: the brain writes down what was said; this laptop's Whisper knows only English ------
+
+
+def test_hindi_command_is_written_down_by_the_brain():
+    got = []
+
+    def brain(wav):
+        got.append(wav[:4] + wav[8:12])
+        return "आज मौसम कैसा है?"
+
+    r = run_ears([("quiet", 10), ("loud", 25), ("quiet", 20)], wake_texts=["IRA"], stt_texts=["are more some guess"],
+                 setup=lambda ears, mic, mouth: setattr(ears, "hear_remote", brain))
+    assert r.commands == ["आज मौसम कैसा है?"]
+    assert got == [b"RIFFWAVE"] and r.stt.calls == []  # the English model was not asked
+
+
+def test_without_the_brain_the_laptop_uses_its_own_ears():
+    def brain(wav):
+        return None
+
+    r = run_ears([("quiet", 10), ("loud", 25), ("quiet", 20)], wake_texts=["IRA open"], stt_texts=["IRA, open Chrome."],
+                 setup=lambda ears, mic, mouth: setattr(ears, "hear_remote", brain))
+    assert r.commands == ["open Chrome."] and len(r.stt.calls) == 1
+
+    def broken(wav):
+        raise OSError("offline")
+
+    r = run_ears([("quiet", 10), ("loud", 25), ("quiet", 20)], wake_texts=["IRA open"], stt_texts=["IRA, open Chrome."],
+                 setup=lambda ears, mic, mouth: setattr(ears, "hear_remote", broken))
+    assert r.commands == ["open Chrome."]
+
+
+def test_hindi_can_be_switched_off(monkeypatch):
+    monkeypatch.setenv("IRA_HINDI", "0")
+    assert Ears(FakeMouth(), lambda text: None, models=(FakeWhisper(), FakeWhisper()), hear_remote=lambda wav: "x").hear_remote is None
+
+
+def test_yes_and_stop_in_hindi():
+    from ira.ears import is_stop, is_yes
+    for yes in ("हाँ", "हां, भेज दो", "जी हाँ", "ठीक है", "कर दो"):
+        assert is_yes(yes), yes
+    for stop in ("रुको", "बस", "चुप"):
+        assert is_stop(stop), stop
+    assert not is_yes("हाँ तो आज मौसम कैसा है") and not is_yes("नहीं") and not is_stop("बस स्टैंड कहाँ है")
