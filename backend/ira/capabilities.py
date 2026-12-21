@@ -207,6 +207,51 @@ def _list_running_apps() -> str:
         raise actions.ActionError("I could not list running apps.") from exc
 
 
+# IRA's hands on the laptop (ira.desk): loaded when first used.
+def _type_text(text: str) -> str:
+    from . import desk
+    return desk.type_text(text)
+
+
+def _press_keys(keys: str) -> str:
+    from . import desk
+    return desk.press_keys(keys)
+
+
+def _take_screenshot() -> str:
+    from . import desk
+    return desk.take_screenshot()
+
+
+def _switch_to_app(app_name: str) -> str:
+    from . import desk
+    return desk.switch_to_app(app_name)
+
+
+def _close_app(app_name: str) -> str:
+    from . import desk
+    return desk.close_app(app_name)
+
+
+def _find_file(name: str) -> str:
+    from . import desk
+    return desk.find_file(name)
+
+
+def _open_file(name: str) -> str:
+    from . import desk
+    return desk.open_file(name)
+
+
+def _open_folder(name: str) -> str:
+    from . import desk
+    return desk.open_folder(name)
+
+
+def _sleep_laptop() -> str:
+    return actions.sleep_system()
+
+
 CAPABILITIES: dict[str, Capability] = {
     "open_app": Capability(_open_app, {"app_name": str}),
     "open_url": Capability(_open_url, {"url": str}),
@@ -225,6 +270,15 @@ CAPABILITIES: dict[str, Capability] = {
     "lock_screen": Capability(_lock_screen, {}),
     "media_play_pause": Capability(_media_play_pause, {}),
     "list_running_apps": Capability(_list_running_apps, {}),
+    "type_text": Capability(_type_text, {"text": str}),
+    "press_keys": Capability(_press_keys, {"keys": str}),
+    "take_screenshot": Capability(_take_screenshot, {}),
+    "switch_to_app": Capability(_switch_to_app, {"app_name": str}),
+    "close_app": Capability(_close_app, {"app_name": str}),
+    "find_file": Capability(_find_file, {"name": str}),
+    "open_file": Capability(_open_file, {"name": str}),
+    "open_folder": Capability(_open_folder, {"name": str}),
+    "sleep_laptop": Capability(_sleep_laptop, {}),
 }
 
 # This local list remains authoritative if additional high-impact capabilities are added.
@@ -325,4 +379,13 @@ DESCRIPTIONS = {
     "lock_screen": "Lock the laptop",
     "media_play_pause": "Play or pause the current media",
     "list_running_apps": "List the apps running on the laptop",
+    "type_text": "Type this text into the window that is open on the laptop (owner says type/write ... on the laptop)",
+    "press_keys": "Press a key or shortcut on the laptop: e.g. ctrl+s, ctrl+c, ctrl+v, alt+tab, ctrl+t, ctrl+w, enter, esc, f5, page down",
+    "take_screenshot": "Take a screenshot of the laptop's screen and save it in Pictures",
+    "switch_to_app": "Bring an app that is already open on the laptop to the front",
+    "close_app": "Close an app that is open on the laptop (it may ask to save)",
+    "find_file": "Look for a file by name in the owner's Desktop, Documents, Downloads, Pictures, Music, Videos and say what was found",
+    "open_file": "Open a document, picture, song or video by name from the owner's folders on the laptop",
+    "open_folder": "Open one of: Desktop, Documents, Downloads, Pictures, Music, Videos",
+    "sleep_laptop": "Put the laptop to sleep",
 }
