@@ -240,6 +240,11 @@ def _find_file(name: str) -> str:
     return desk.find_file(name)
 
 
+def _read_document(name: str) -> str:
+    from . import desk
+    return desk.read_document(name)
+
+
 def _open_file(name: str) -> str:
     from . import desk
     return desk.open_file(name)
@@ -278,6 +283,7 @@ CAPABILITIES: dict[str, Capability] = {
     "switch_to_app": Capability(_switch_to_app, {"app_name": str}),
     "close_app": Capability(_close_app, {"app_name": str}),
     "find_file": Capability(_find_file, {"name": str}),
+    "read_document": Capability(_read_document, {"name": str}),
     "open_file": Capability(_open_file, {"name": str}),
     "open_folder": Capability(_open_folder, {"name": str}),
     "sleep_laptop": Capability(_sleep_laptop, {}),
@@ -396,6 +402,7 @@ DESCRIPTIONS = {
     "switch_to_app": "Bring an app that is already open on the laptop to the front",
     "close_app": "Close an app that is open on the laptop (it may ask to save)",
     "find_file": "Look for a file by name in the owner's Desktop, Documents, Downloads, Pictures, Music, Videos and say what was found",
+    "read_document": "Get the text of a PDF, Word, PowerPoint or text file by name, so you can answer about it, summarise or check it (name may start with 'latest')",
     "open_file": "Open a document, picture, song or video by name from the owner's folders on the laptop",
     "open_folder": "Open one of: Desktop, Documents, Downloads, Pictures, Music, Videos",
     "sleep_laptop": "Put the laptop to sleep",

@@ -281,6 +281,6 @@ class DeviceLink:
             logger.warning("Remote action failed (%s)", frame.get("capability"))
             ok, message = False, f"Action failed: {exc}"
         try:
-            await self._send({"type": "action_result", "id": action_id, "ok": bool(ok), "message": str(message)[:500]})
+            await self._send({"type": "action_result", "id": action_id, "ok": bool(ok), "message": str(message)[:6000]})
         except Exception:
             logger.info("Could not report action result; connection closed")

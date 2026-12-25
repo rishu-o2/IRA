@@ -192,13 +192,23 @@ def roots(home: Path | None = None) -> list[Path]:
     return [p for p in found if p.is_dir()]
 
 
+_LATEST = {"latest", "newest", "recent", "last", "new"}
+
+
 def _words(name: str) -> list[str]:
+    name = name.strip()
+    if Path(name).suffix.lower() in OPENABLE:   # "Budget 2026.xlsx", as find_file says it
+        name = name[:-len(Path(name).suffix)]
     return [w for w in re.split(r"[^a-z0-9\u0900-\u097f]+", name.lower()) if w and w not in {"file", "the", "my", "document", "folder", "open"}]
 
 
 def find_files(name: str, search_in: list[Path] | None = None, limit: int = 5, budget: int = 40000) -> list[Path]:
     """Files in the owner's folders whose names have every word of ``name``; best matches first, newest first."""
-    wanted = _words(name)
+    asked = _words(name)
+    wanted = [w for w in asked if w not in _LATEST] or asked
+    latest = wanted != asked   # "my latest resume": the newest, whatever it is called exactly
+    suffix = Path(name.strip()).suffix.lower()
+    suffix = suffix if suffix in OPENABLE else ""
     if not wanted:
         return []
     matches: list[tuple[int, float, Path]] = []
@@ -214,7 +224,9 @@ def find_files(name: str, search_in: list[Path] | None = None, limit: int = 5, b
                 stem = path.stem.lower()
                 if path.suffix.lower() not in OPENABLE or not all(w in stem for w in wanted):
                     continue
-                exact = 0 if _words(path.stem) == wanted else 1
+                if suffix and path.suffix.lower() != suffix:
+                    continue
+                exact = 0 if latest or _words(path.stem) == wanted else 1
                 try:
                     modified = path.stat().st_mtime
                 except OSError:
@@ -231,6 +243,72 @@ def find_file(name: str) -> str:
         return f"I couldn't find a file called {name} in your Desktop, Documents, Downloads, Pictures, Music or Videos."
     listed = "; ".join(f"{p.name} in {p.parent.name}" for p in found)
     return f"I found {len(found)}: {listed}." if len(found) > 1 else f"I found {listed}."
+
+
+MAX_READ = 5800          # characters given to IRA from one document
+MAX_FILE = 25_000_000
+
+
+def _xml_text(path: Path, inside: str, paragraph: str) -> str:
+    """The text of a Word or PowerPoint file: both are zip files of XML."""
+    import zipfile
+    from html import unescape
+    out: list[str] = []
+    with zipfile.ZipFile(path) as z:
+        names = [n for n in z.namelist() if re.fullmatch(inside, n)]
+        names.sort(key=lambda n: [int(d) for d in re.findall(r"\d+", n)] or [0])
+        for n in names[:60]:
+            if z.getinfo(n).file_size > 30_000_000:
+                continue
+            xml = z.read(n).decode("utf-8", "replace")
+            for block in xml.split(f"</{paragraph}>"):
+                text = unescape("".join(re.findall(r"<[wa]:t(?: [^>]*)?>([^<]*)</[wa]:t>", block))).strip()
+                if text:
+                    out.append(text)
+    return "\n".join(out)
+
+
+def document_text(path: Path) -> str:
+    kind = path.suffix.lower()
+    if path.stat().st_size > MAX_FILE:
+        raise ActionError(f"{path.name} is too big for me to read.")
+    if kind == ".pdf":
+        from pypdf import PdfReader
+        text = ""
+        for page in PdfReader(path).pages[:40]:
+            text += (page.extract_text() or "") + "\n"
+            if len(text) > MAX_READ * 2:
+                break
+        return text
+    if kind == ".docx":
+        return _xml_text(path, r"word/document\.xml", "w:p")
+    if kind == ".pptx":
+        return _xml_text(path, r"ppt/slides/slide\d+\.xml", "a:p")
+    if kind in {".txt", ".md", ".csv", ".json", ".tex", ".html", ".htm", ".py"}:
+        with path.open("rb") as f:
+            text = f.read(200_000).decode("utf-8", "replace")
+        return re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style).*?</\1>", " ", text)) if kind in {".html", ".htm"} else text
+    raise ActionError(f"I can't read {kind} files, only open them. I can read PDF, Word, PowerPoint and text files.")
+
+
+def read_document(name: str) -> str:
+    """The text of a document in the owner's folders, for IRA to answer from."""
+    found = find_files(name, limit=3)
+    if not found:
+        raise ActionError(f"I couldn't find a file called {name} in your folders.")
+    path = found[0]
+    try:
+        text = document_text(path)
+    except ActionError:
+        raise
+    except Exception as exc:
+        raise ActionError(f"I found {path.name} but couldn't read it.") from exc
+    text = re.sub(r"[ \t]+", " ", re.sub(r"\s*\n\s*", "\n", text)).strip()
+    if not text:
+        raise ActionError(f"{path.name} has no text I can read. It may be a scan or a picture.")
+    changed = time.strftime("%d %B %Y", time.localtime(path.stat().st_mtime))
+    cut = " (only the start; the file is longer)" if len(text) > MAX_READ else ""
+    return f"{path.name}, last changed {changed}{cut}:\n{text[:MAX_READ]}"
 
 
 def open_file(name: str) -> str:
