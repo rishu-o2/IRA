@@ -141,3 +141,73 @@ def test_what_is_on_the_screen_is_never_sent_to_the_online_voice():
     mouth.say("It's ten, boss.")
     assert mouth.wait(5)
     assert offline == ["Your bank page is open."] and online == ["It's ten, boss."]
+
+
+def test_speech_starts_while_the_voice_is_still_being_made(monkeypatch):
+    import threading
+    from ira import mouth as M
+    more, played = threading.Event(), []
+
+    class Stream(M.VoiceStream):
+        def __init__(self, text):
+            self.text = text
+
+        def __iter__(self):
+            yield "first"
+            assert more.wait(3)
+            yield "rest"
+
+    class Player:
+        def play_stream(self, pieces, rate):
+            for piece in pieces:
+                played.append(piece)
+                more.set()          # only given once the first piece was played
+
+        def stop(self):
+            pass
+    monkeypatch.setattr(M, "VoiceStream", Stream)
+    m = M.Mouth(player=Player(), offline=object(), private=False)
+    m.say("Hello there.")
+    assert m.wait(5) and played == ["first", "rest"]
+
+
+def test_when_the_online_voice_gives_nothing_the_offline_one_speaks(monkeypatch):
+    from ira import mouth as M
+    said = []
+
+    class Broken(M.VoiceStream):
+        def _fetch(self):
+            self._pieces.put(RuntimeError("no internet"))
+
+    class Player:
+        def play_stream(self, pieces, rate):
+            list(pieces)
+
+        def stop(self):
+            pass
+
+    class Offline:
+        def speak(self, text, stopped):
+            said.append(text)
+
+        def stop(self):
+            pass
+    monkeypatch.setattr(M, "VoiceStream", Broken)
+    m = M.Mouth(player=Player(), offline=Offline(), private=False)
+    m.say("Hello there.")
+    assert m.wait(5) and said == ["Hello there."]
+
+
+def test_no_sound_is_lost_or_doubled_between_pieces(monkeypatch):
+    import numpy as np
+    import faster_whisper.audio as fa
+    from ira import mouth as M
+    monkeypatch.setattr(fa, "decode_audio", lambda f, sampling_rate: np.arange(len(f.read()), dtype=np.float32))
+    s = object.__new__(M.VoiceStream)
+    import queue
+    s._pieces = queue.Queue()
+    given = s._give(b"x" * 5000, 0, s.TAIL)
+    given = s._give(b"x" * 6000, given, s.TAIL)
+    s._give(b"x" * 9000, given, 0)
+    s._pieces.put(None)
+    assert np.array_equal(np.concatenate(list(s)), np.arange(9000, dtype=np.float32))

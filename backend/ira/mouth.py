@@ -20,7 +20,7 @@ import queue
 import re
 import threading
 import time
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 
@@ -133,6 +133,62 @@ def edge_synth(text: str) -> tuple[np.ndarray, int]:
     return decode_audio(io.BytesIO(mp3), sampling_rate=SAMPLE_RATE), SAMPLE_RATE
 
 
+class VoiceStream:
+    """An Edge voice that can be played while it is still being made: the first sound comes a second or more
+    before the last. Iterating gives pieces of audio in order; it raises when nothing came at all."""
+
+    rate = SAMPLE_RATE
+    FIRST, MORE, TAIL = 4000, 9000, 2400     # bytes before the first and the next pieces; samples kept back while the end is cut off
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self._pieces: queue.Queue[np.ndarray | Exception | None] = queue.Queue()
+        threading.Thread(target=self._fetch, daemon=True, name="ira-voice-stream").start()
+
+    def _fetch(self) -> None:
+        try:
+            asyncio.run(asyncio.wait_for(self._grab(), timeout=25))
+            self._pieces.put(None)
+        except Exception as exc:
+            self._pieces.put(exc)
+
+    async def _grab(self) -> None:
+        import edge_tts
+        data, given, at = bytearray(), 0, self.FIRST
+        async for chunk in edge_tts.Communicate(self.text, voice_for(self.text), rate=os.getenv("IRA_VOICE_RATE", "+0%"),
+                                                pitch=os.getenv("IRA_VOICE_PITCH", "+0Hz")).stream():
+            if chunk["type"] != "audio":
+                continue
+            data.extend(chunk["data"])
+            if len(data) >= at:
+                given, at = self._give(bytes(data), given, self.TAIL), len(data) + self.MORE
+        if not data:
+            raise RuntimeError("Edge returned no audio")
+        self._give(bytes(data), given, 0)
+
+    def _give(self, mp3: bytes, given: int, keep_back: int) -> int:
+        from faster_whisper.audio import decode_audio
+        audio = decode_audio(io.BytesIO(mp3), sampling_rate=SAMPLE_RATE)
+        upto = max(given, len(audio) - keep_back)
+        if upto > given:
+            self._pieces.put(audio[given:upto])
+        return upto
+
+    def __iter__(self):
+        started = False
+        while True:
+            piece = self._pieces.get(timeout=30)
+            if piece is None:
+                return
+            if isinstance(piece, Exception):
+                if started:
+                    logger.warning("The online voice stopped in the middle (%s)", type(piece).__name__)
+                    return
+                raise piece
+            started = True
+            yield piece
+
+
 class SoundDevicePlayer:
     """Plays audio on the default speakers; ``stop`` interrupts playback at once.
 
@@ -141,6 +197,7 @@ class SoundDevicePlayer:
 
     def __init__(self) -> None:
         self._playing: tuple[np.ndarray, int, float] | None = None
+        self._stopped = False
 
     def play(self, audio: np.ndarray, rate: int) -> None:
         import sounddevice as sd
@@ -150,6 +207,30 @@ class SoundDevicePlayer:
             sd.wait()
         finally:
             self._playing = None
+
+    def play_stream(self, pieces: Any, rate: int) -> None:
+        """Play pieces of audio as they come; ``stop`` ends it at once."""
+        import sounddevice as sd
+        self._stopped = False
+        out = None
+        try:
+            for piece in pieces:
+                if out is None:
+                    out = sd.OutputStream(samplerate=rate, channels=1, dtype="float32")
+                    out.start()
+                for i in range(0, len(piece), 2400):
+                    if self._stopped:
+                        out.abort()
+                        return
+                    block = piece[i:i + 2400]
+                    self._playing = (block, rate, time.monotonic())
+                    out.write(np.ascontiguousarray(block, dtype=np.float32).reshape(-1, 1))
+            if out is not None:
+                out.stop()          # waits for what is still in the buffer
+        finally:
+            self._playing = None
+            if out is not None:
+                out.close()
 
     def level(self) -> float:
         playing = self._playing
@@ -164,6 +245,7 @@ class SoundDevicePlayer:
 
     def stop(self) -> None:
         self._playing = None
+        self._stopped = True
         try:
             import sounddevice as sd
             sd.stop()
@@ -208,6 +290,8 @@ class Mouth:
                  private: bool | None = None, chunk_limit: int = 320) -> None:
         self.synth = synth or edge_synth
         self.player = player or SoundDevicePlayer()
+        self.streaming = synth is None and hasattr(self.player, "play_stream")      # speak while the voice is being made
+        self._kept: dict[str, tuple[np.ndarray, int]] = {}     # short lines made beforehand
         self.offline = offline or OfflineVoice()
         self.private = os.getenv("IRA_PRIVATE_VOICE", "0") == "1" if private is None else private
         self.chunk_limit = chunk_limit
@@ -229,6 +313,20 @@ class Mouth:
             with self._lock:
                 self._pending += 1
             self._todo.put((self.gen, sentence, private))
+
+    def keep_ready(self, *lines: str) -> None:
+        """Make short lines now, so they can be said without waiting ("One moment.")."""
+        def make() -> None:
+            for line in lines:
+                try:
+                    self._kept[line] = self.synth(line)
+                except Exception:
+                    logger.debug("Could not prepare %r", line)
+        if not self.private:
+            threading.Thread(target=make, daemon=True, name="ira-voice-ready").start()
+
+    def is_ready(self, line: str) -> bool:
+        return line in self._kept
 
     def stop(self) -> None:
         """Stop speaking now and drop everything queued."""
@@ -273,10 +371,16 @@ class Mouth:
             audio = None
             if not self.private and not private:
                 try:
-                    audio = self.synth(text)
+                    audio = self._kept.get(text) or (VoiceStream(text) if self.streaming else self.synth(text))
                 except Exception as exc:
                     logger.warning("Online voice failed (%s); using the offline voice", type(exc).__name__)
             self._ready.put((gen, text, audio))
+
+    def _while_wanted(self, stream: Any, gen: int) -> Any:
+        for piece in stream:
+            if gen != self.gen:
+                return
+            yield piece
 
     def _play_loop(self) -> None:
         try:
@@ -294,7 +398,13 @@ class Mouth:
                 self._pending = max(0, self._pending - 1)
             self.said.append((time.time(), text))
             try:
-                if audio is not None:
+                if isinstance(audio, VoiceStream):
+                    try:
+                        self.player.play_stream(self._while_wanted(audio, gen), audio.rate)
+                    except Exception as exc:
+                        logger.warning("Online voice failed (%s); using the offline voice", type(exc).__name__)
+                        self.offline.speak(text, lambda: gen != self.gen)
+                elif audio is not None:
                     self.player.play(*audio)
                 else:
                     self.offline.speak(text, lambda: gen != self.gen)

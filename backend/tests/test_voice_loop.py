@@ -255,3 +255,17 @@ def test_the_drive_and_the_internet_are_mentioned_once():
     assert w.check() is None                       # at night it waits
     state["quiet"] = False
     assert "2 gigabytes" in w.check()
+
+
+def test_a_long_wait_is_answered_with_one_moment(monkeypatch):
+    import time
+    from ira import voice_loop as V
+    monkeypatch.setattr(V, "PATIENCE_S", 0.05)
+    for text, delay, unnamed, expected in (("tell me a story", 0.3, False, "One moment."), ("कहानी सुनाओ", 0.3, False, "एक मिनट।"), ("time", 0.0, False, None), ("chatter", 0.3, True, None)):
+        session, assistant, mouth = session_for(AssistantResponse("Here."))
+        mouth.is_ready = lambda line: True
+        session.ears.follow_up_heard = unnamed
+        assistant.handle = lambda t, d=delay: time.sleep(d) or AssistantResponse("Here.")
+        session.handle_command(text)
+        time.sleep(0.1)
+        assert mouth.said == ([expected] if expected else []) + ["Here."], text
