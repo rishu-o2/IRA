@@ -258,6 +258,8 @@ class BrainClient:
             parsed["voice"] = frame["voice"]
         if frame.get("listen") is True:
             parsed["listen"] = True
+        if frame.get("talk") is True:
+            parsed["talk"] = True
         for key in ("dispatched", "confirmations"):
             value = frame.get(key)
             if isinstance(value, list):

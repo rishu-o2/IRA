@@ -86,6 +86,8 @@ def expect(app_name: str) -> None:
     """``app_name`` was just opened or brought forward: what is typed next is for it."""
     global _expected
     _expected = (app_name, time.monotonic())
+    from .hands_on import site_left
+    site_left()
 
 
 def _in_front() -> tuple[int, str, str] | None:

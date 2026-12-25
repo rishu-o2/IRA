@@ -62,3 +62,51 @@ class BatteryWatch:
                     pass
                 time.sleep(every)
         threading.Thread(target=loop, daemon=True, name="ira-battery-watch").start()
+
+
+LOW_GB = 5.0
+OFFLINE_CHECKS = 3       # minutes without internet before it is worth saying
+
+
+def free_gb() -> float | None:
+    import shutil
+    try:
+        return shutil.disk_usage(os.getenv("SystemDrive", "C:") + "\\").free / 1e9
+    except OSError:
+        return None
+
+
+def quiet_now() -> bool:
+    return not 7 <= time.localtime().tm_hour < 22
+
+
+class LaptopWatch(BatteryWatch):
+    """The system drive nearly full (once until space was freed) and the internet gone (once until it is back)."""
+
+    def __init__(self, say: Callable[[str], None], disk: Callable[[], float | None] = free_gb,
+                 online: Callable[[], bool] | None = None, quiet: Callable[[], bool] = quiet_now) -> None:
+        super().__init__(say, lambda: None)
+        if online is None:
+            from .diagnostics import _online as online
+        self.disk, self.online, self.quiet = disk, online, quiet
+        self.disk_told = self.offline_told = False
+        self.missing = 0
+
+    def check(self) -> str | None:
+        free = self.disk()
+        self.disk_told = self.disk_told and free is not None and free < LOW_GB + 2
+        self.missing = 0 if self.online() else self.missing + 1
+        message = None
+        if self.missing == 0 and self.offline_told:
+            self.offline_told, message = False, "The internet is back, boss."
+        elif self.quiet():
+            return None
+        elif self.missing >= OFFLINE_CHECKS and not self.offline_told:
+            self.offline_told = True
+            message = "The internet has been down for a few minutes, boss. Until it's back I can only do simple things."
+        elif free is not None and free < LOW_GB and not self.disk_told:
+            self.disk_told = True
+            message = f"The laptop's main drive has only {free:.0f} gigabytes left, boss. Clear some space soon."
+        if message:
+            self.say(message)
+        return message

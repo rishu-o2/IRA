@@ -224,3 +224,34 @@ def test_the_ears_stay_open_only_after_a_question_and_the_brain_is_told():
         session.handle_command("x")
         assert session.ears.conversing is stays and assistant.brain_client.follow_up is False
     assert seen == [False, True, True]
+
+
+def test_talking_freely_keeps_the_ears_open_for_the_owner_only():
+    session, assistant, _ = session_for(AssistantResponse("Sure, I'm listening.", listen=True, talk=True))
+    session.handle_command("let's talk")
+    assert session.ears.talking and session.ears.conversing and not session.ears.interpreting
+    assistant.response = AssistantResponse("Alright.")
+    session.handle_command("that's all")
+    assert not session.ears.talking and not session.ears.conversing
+
+
+def test_the_drive_and_the_internet_are_mentioned_once():
+    from ira.watch import LaptopWatch
+    said, state = [], {"gb": 20.0, "online": True, "quiet": False}
+    w = LaptopWatch(said.append, lambda: state["gb"], lambda: state["online"], lambda: state["quiet"])
+    assert w.check() is None
+    state["gb"] = 3.2
+    w.check(), w.check()
+    assert said == ["The laptop's main drive has only 3 gigabytes left, boss. Clear some space soon."]
+    state["online"] = False
+    for _ in range(5):
+        w.check()
+    state["online"] = True
+    w.check(), w.check()
+    assert len(said) == 3 and "down" in said[1] and "back" in said[2]
+    state.update(gb=20.0)
+    w.check()
+    state.update(gb=2.0, quiet=True)
+    assert w.check() is None                       # at night it waits
+    state["quiet"] = False
+    assert "2 gigabytes" in w.check()
