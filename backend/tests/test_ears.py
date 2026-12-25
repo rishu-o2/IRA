@@ -136,7 +136,7 @@ def test_wake_word_then_command_in_one_breath():
     r = run_ears([("quiet", 10), ("loud", 25), ("quiet", 20)], wake_texts=["IRA open"], stt_texts=["IRA, open Chrome."])
     assert r.commands == ["open Chrome."]
     assert "IRA" in r.wake.calls[0]["initial_prompt"]
-    assert r.ears.conversing and r.mouth.stops == 1  # saying "IRA" cuts off whatever IRA was saying
+    assert not r.ears.conversing and r.mouth.stops == 1  # saying "IRA" cuts off whatever IRA was saying
 
 
 def test_speech_without_the_wake_word_is_ignored():
@@ -347,3 +347,39 @@ def test_in_interpreter_mode_anybody_may_speak_and_stop_reaches_the_brain():
         setup(ears, mic, mouth)
         ears.interpreting = False
     assert run_ears([("quiet", 3), ("loud", 12), ("quiet", 20)], stt_texts=["where is the station"], setup=owner_only).commands == []
+
+
+def heard(text, named):
+    from ira.ears import Heard
+    h = Heard(text)
+    h.named = named
+    return h
+
+
+@pytest.mark.parametrize("text,named,commands,said", [
+    ("hey grade Dumbledore. अरे Dumbledore तो", False, [], []),            # what woke it for real
+    ("", False, [], []),                                                    # noise: not even "Yes?"
+    ("chrome kholo", True, ["chrome kholo"], []),
+    ("IRA, open Chrome", False, ["open Chrome"], []),                       # the name is there, whatever the model says
+    ("open Chrome", None, ["open Chrome"], []),                             # an older brain doesn't say
+    ("", True, [], ["Yes?"])])
+def test_talk_that_only_sounds_like_ira_gets_no_answer(text, named, commands, said):
+    def setup(ears, mic, mouth):
+        ears.hear_remote = lambda wav: heard(text, named)
+    r = run_ears([("quiet", 10), ("loud", 25), ("quiet", 20)], wake_texts=["Hey Ira"], setup=setup)
+    assert r.commands == commands and r.mouth.said == said and not (r.ears.conversing and not said)
+
+
+def test_the_button_needs_no_name():
+    def setup(ears, mic, mouth):
+        ears.hear_remote = lambda wav: heard("chrome kholo", False)
+        ears.wake()
+    assert run_ears([("quiet", 2), ("loud", 20), ("quiet", 20)], setup=setup).commands == ["chrome kholo"]
+
+
+def test_only_a_question_leaves_the_ears_open():
+    from ira.ears import expects_answer
+    for text in ("What should I say?", "Shall I do it at 9 PM? Say yes or no.", "क्या मैं कर दूँ? हाँ या नहीं बोलिए।", 'Send "hi"?'):
+        assert expects_answer(text), text
+    for text in ("Can I help you with anything else?", "Done, boss. क्या मैं किसी और काम में मदद करूँ?", "Kya main aapki madad karun?", "It's ten, boss.", "", "You asked what? I did that already.", "Opening Chrome."):
+        assert not expects_answer(text), text

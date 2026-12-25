@@ -79,6 +79,25 @@ def strip_wake(text: str) -> str:
     return re.sub(r"^\W*(?:" + _GREETING + r"\W+)?" + _wake_pattern() + r"\b\W*", "", text, flags=re.I).strip()
 
 
+class Heard(str):
+    """What was said, and whether IRA was called by name at the start (None: not known)."""
+
+    named: bool | None = None
+
+
+# After these the owner may answer without saying "IRA": a question, or "say yes or no".
+_ASKS = re.compile(r"(?:\?|\byes or no|हाँ या नहीं(?: बोलिए| कहिए)?)[\s.!।\"')]*$", re.I)
+
+
+# "Can I help with anything else?" is politeness, not a question that waits for an answer.
+_POLITE = re.compile(r"\b(?:anything else|something else|help you|help with|assist)\b|कोई और|किसी और|और कुछ|कुछ और|मदद|\b(?:madad|kuch aur|aur kuch|kisi aur|koi aur)\b", re.I)
+
+
+def expects_answer(said: str) -> bool:
+    last = re.split(r"(?<=[.!?।])\s+", said.strip())[-1]
+    return bool(_ASKS.search(said)) and not _POLITE.search(last)
+
+
 def is_hallucination(text: str) -> bool:
     """Whisper's usual output for silence or noise."""
     return bool(_HALLUCINATION.match(text))
@@ -166,6 +185,7 @@ class Ears:
         self.pause_s = float(os.getenv("IRA_PAUSE_SECONDS", "1.1"))
         self.listening = True     # False = the mic is muted from the UI
         self.conversing = False   # True = follow-up questions need no wake word
+        self.follow_up_heard = False  # the last command came without IRA's name: the brain judges whether it was meant for IRA
         self.interpreting = False  # True = translating a conversation: anybody may speak, and "stop" goes to the brain
         self.running = True
         self.manual_wake = threading.Event()  # push-to-talk: listen now, no wake word
@@ -259,7 +279,7 @@ class Ears:
                 self.manual_wake.clear()
                 self.mouth.stop()
                 self.set_state("hearing")
-                self._hear(stream, stt, [chunk], noise, wake_word=True, voiced=False)
+                self._hear(stream, stt, [chunk], noise, wake_word=True, voiced=False, called=True)
                 pre.clear()
                 continue
             if not self.listening:
@@ -316,8 +336,9 @@ class Ears:
         return hit
 
     def _hear(self, stream: Stream, stt: Transcriber, frames: list[np.ndarray], noise: float, wake_word: bool,
-              voiced: bool = True) -> None:
-        """Record until the owner pauses, then transcribe. ``voiced``: ``frames`` already hold speech."""
+              voiced: bool = True, called: bool = False) -> None:
+        """Record until the owner pauses, then transcribe. ``voiced``: ``frames`` already hold speech.
+        ``called``: the owner pressed the button, so IRA's name isn't needed."""
         start = last_voice = self._clock()
         while self._clock() - start < 20:
             chunk = self._read(stream)
@@ -339,6 +360,12 @@ class Ears:
         if text is None:  # no brain, or it couldn't: this laptop's own speech-to-text (English only)
             segments, _ = stt.transcribe(audio, language="en", beam_size=5, vad_filter=True, initial_prompt=STT_HINTS)
             text = " ".join(segment.text for segment in segments)
+        # The tiny model hears "IRA" in ordinary talk now and then ("hey grade Dumbledore"). The brain, which
+        # heard the whole sentence, says whether anybody called IRA; if not, IRA stays silent.
+        if wake_word and not called and getattr(text, "named", None) is False and not is_wake(text):
+            logger.info("Ignored: nobody called IRA")
+            self.set_state("idle")
+            return
         text = strip_wake(text.strip())
         logger.debug("Heard: %s", text[:200])
         answers = self._answers
@@ -365,6 +392,9 @@ class Ears:
         if not self.interpreting and not self._is_owner(audio):
             self.set_state("idle")
             return
-        self.conversing = True
+        # What comes after the answer needs "IRA" again, unless IRA asks something (VoiceSession.say): with the
+        # ears open after every answer, one false wake-up had IRA joining the conversation in the room.
+        self.conversing = self.interpreting
+        self.follow_up_heard = not wake_word and not self.interpreting
         self.on_heard(text)
         threading.Thread(target=self.on_command, args=(text,), daemon=True, name="ira-command").start()

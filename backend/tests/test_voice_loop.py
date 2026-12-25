@@ -212,3 +212,15 @@ def test_learn_and_forget_my_voice_are_handled_on_the_laptop():
             break
         time.sleep(0.01)
     assert vid.enrolled and assistant.messages == []
+
+
+def test_the_ears_stay_open_only_after_a_question_and_the_brain_is_told():
+    seen = []
+    for reply, unnamed, stays in (("It's ten, boss.", False, False), ("Which song?", True, True), ("", True, False)):
+        session, assistant, mouth = session_for(AssistantResponse(reply))
+        assistant.brain_client = type("Brain", (), {"follow_up": False})()
+        session.ears.follow_up_heard, session.ears.conversing = unnamed, True
+        assistant.handle = lambda text, a=assistant, r=reply: seen.append(a.brain_client.follow_up) or AssistantResponse(r)
+        session.handle_command("x")
+        assert session.ears.conversing is stays and assistant.brain_client.follow_up is False
+    assert seen == [False, True, True]
