@@ -12,8 +12,9 @@ class FakeMouth:
         self.said, self.events = [], []
         self.speaking = False
 
-    def say(self, text):
+    def say(self, text, private=False):
         self.said.append(text)
+        self.private = private
         self.events.append(("say", text))
 
     def stop(self):
@@ -98,6 +99,13 @@ def test_reply_is_spoken_then_actions_run():
     # the reply is finished before the action runs, and the result is spoken after it
     assert mouth.events == [("say", "Opening Chrome."), ("wait",), ("run",), ("say", "Chrome is open.")]
     assert session.snapshot()["reply"] == "Opening Chrome." and session.state != "thinking"
+
+
+def test_only_a_screen_answer_needs_the_offline_voice():
+    for capability, private in (("read_screen", True), ("open_app", False)):
+        session, _, mouth = session_for(AssistantResponse("Okay.", actions=[{"device": "laptop", "capability": capability, "args": {}}]))
+        session.handle_command("go")
+        assert mouth.said[-1] == "Chrome is open." and mouth.private is private
 
 
 def test_a_failing_brain_is_said_out_loud():

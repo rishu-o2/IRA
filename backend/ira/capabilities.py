@@ -165,9 +165,9 @@ def _battery_status() -> str:
 
 
 def _read_screen(question: str) -> str:
-    from .screen import ScreenError, describe
+    from .screen import ScreenError, look
     try:
-        return describe(question)
+        return look(question)
     except ScreenError as exc:
         raise actions.ActionError(str(exc)) from exc
 

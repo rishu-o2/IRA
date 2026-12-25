@@ -124,3 +124,20 @@ def test_a_translation_is_spoken_in_its_own_voice():
     assert mouth.voice_for("À demain.") == "fr-FR-YvetteNeural"
     assert mouth.voice_for("It's ten, boss.").startswith("en-IN")
     mouth.speak_as("", "")
+
+
+def test_what_is_on_the_screen_is_never_sent_to_the_online_voice():
+    import time as _time
+    from ira.mouth import Mouth
+    online, offline = [], []
+    class Player:
+        def play(self, *a): pass
+        def stop(self): pass
+    class Offline:
+        def speak(self, text, stopped): offline.append(text)
+        def stop(self): pass
+    mouth = Mouth(synth=lambda text: online.append(text) or ([], 1), player=Player(), offline=Offline(), private=False)
+    mouth.say("Your bank page is open.", private=True)
+    mouth.say("It's ten, boss.")
+    assert mouth.wait(5)
+    assert offline == ["Your bank page is open."] and online == ["It's ten, boss."]

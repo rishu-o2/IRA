@@ -7,6 +7,7 @@ from typing import Any
 
 from .agent_auth import HEADER as AGENT_KEY_HEADER, key_matches, load_or_create_key
 from .assistant import IRAAssistant
+from .screen import about_screen
 from .face import FaceRecognitionError, detect_faces
 
 # Only this laptop may talk to the agent. Other devices reach it through IRA-OS.
@@ -182,7 +183,7 @@ class IRARequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "Action token expired or already used"}, status=400)
             return
         results = self.assistant.execute_actions(pending[1]) + self.assistant.answer_confirmations(pending[2])
-        self._send_json({"ok": True, "results": results})
+        self._send_json({"ok": True, "results": results, "private": about_screen(pending[1])})
 
     def _handle_face(self) -> None:
         try:
@@ -218,7 +219,7 @@ class IRARequestHandler(BaseHTTPRequestHandler):
         if self.path == "/speak":
             text = str(payload.get("text", "")).strip()[:4000]
             if text:
-                voice.say(text)
+                voice.say(text, private=payload.get("private") is True)
         elif self.path == "/voice/wake":
             voice.ears.wake()
         elif self.path == "/voice/stop":

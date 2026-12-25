@@ -222,12 +222,13 @@ class Mouth:
         threading.Thread(target=self._synth_loop, daemon=True, name="ira-voice-synth").start()
         threading.Thread(target=self._play_loop, daemon=True, name="ira-voice-play").start()
 
-    def say(self, text: str) -> None:
-        """Queue a reply; it is spoken sentence by sentence."""
+    def say(self, text: str, private: bool = False) -> None:
+        """Queue a reply; it is spoken sentence by sentence. ``private``: with the offline voice, so the
+        words (what is on the owner's screen) don't go to the online voice service."""
         for sentence in chunk_reply(text, self.chunk_limit):
             with self._lock:
                 self._pending += 1
-            self._todo.put((self.gen, sentence))
+            self._todo.put((self.gen, sentence, private))
 
     def stop(self) -> None:
         """Stop speaking now and drop everything queued."""
@@ -265,12 +266,12 @@ class Mouth:
 
     def _synth_loop(self) -> None:
         while True:
-            gen, text = self._todo.get()
+            gen, text, private = self._todo.get()
             if gen != self.gen:
                 self._done()
                 continue
             audio = None
-            if not self.private:
+            if not self.private and not private:
                 try:
                     audio = self.synth(text)
                 except Exception as exc:
