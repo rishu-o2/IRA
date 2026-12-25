@@ -309,6 +309,7 @@ def main() -> None:
     import logging
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     logging.getLogger("ira.ears").setLevel(logging.INFO)  # mic and wake-word status, no transcripts
+    logging.getLogger("ira.wake_name").setLevel(logging.INFO)  # whether both listeners for the name are on
     # backend/.env holds IRA_TOKEN, IRA_BRAIN_URL and IRA_DEVICE_ID as well as the Gemini key; the
     # brain client reads them when it is created, so load the file first and build the assistant again.
     from .config import load_env_file
