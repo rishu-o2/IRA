@@ -112,9 +112,9 @@ class DeviceLink:
         return self.status == "connected" and self._ws is not None
 
     # ----- calls from other threads / event loops --------------------------
-    async def request(self, text: str) -> dict[str, Any]:
-        """Send what the owner said and return the brain's reply frame."""
-        return await self._call(self._send_and_wait, {"type": "request", "text": text})
+    async def request(self, text: str, follow_up: bool = False) -> dict[str, Any]:
+        """Send what the owner said and return the brain's reply frame. ``follow_up``: IRA's name wasn't said."""
+        return await self._call(self._send_and_wait, {"type": "request", "text": text, **({"follow_up": True} if follow_up else {})})
 
     def did(self, capability: str, args: dict[str, Any]) -> None:
         """Tell the brain about a request that was done here without it (for noticing habits). Never waits or fails."""

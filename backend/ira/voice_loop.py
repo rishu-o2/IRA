@@ -19,7 +19,7 @@ import threading
 import time
 from typing import Any
 
-from .ears import Ears, is_yes
+from .ears import Ears, expects_answer, is_yes
 from .mouth import Mouth
 from .screen import about_screen
 from .voice_id import LINES, SAMPLE_RATE, VoiceID
@@ -118,6 +118,8 @@ class VoiceSession:
         """Speak a reply that came from somewhere else (a typed command in the UI). ``private``: see Mouth.say."""
         self.reply = text
         self.updated = time.time()
+        # only a question leaves the ears open for an answer without "IRA"
+        self.ears.conversing = expects_answer(text) or getattr(self.ears, "interpreting", False)
         self.mouth.say(text, private=private)
 
     def confirm(self, capability: str) -> bool:
@@ -200,7 +202,14 @@ class VoiceSession:
                     self.say("We are already learning your voice.")
                 return
             self._set_state("thinking")
-            response = self.assistant.handle(text)
+            brain = getattr(self.assistant, "brain_client", None)
+            if brain is not None:
+                brain.follow_up = getattr(self.ears, "follow_up_heard", False)
+            try:
+                response = self.assistant.handle(text)
+            finally:
+                if brain is not None:
+                    brain.follow_up = False
             if gen != self._command_gen:
                 return  # the owner already asked something newer
             self.ears.interpreting = getattr(response, "listen", False)

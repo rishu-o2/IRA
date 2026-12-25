@@ -77,7 +77,7 @@ class BrainClient:
             raise BrainError("IRA-OS is unavailable. I could not reach the assistant brain.")
         if self.link is not None and self.link.connected:
             try:
-                frame = self._parse_frame(await self.link.request(text))
+                frame = self._parse_frame(await self.link.request(text, **({"follow_up": True} if self.follow_up else {})))
                 if frame is not None:
                     self._set_status("connected")
                     return frame
@@ -126,8 +126,13 @@ class BrainClient:
         self._set_status("offline")
         raise BrainError("IRA-OS is unavailable. I could not reach the assistant brain.") from last_error
 
+    # The next request was heard without IRA's name, after a question of IRA's (set by the voice session).
+    follow_up = False
+
     def _payload(self, text: str) -> dict[str, Any]:
         payload = {"text": text, "device_id": self.device_id, "capabilities": self.capabilities}
+        if self.follow_up:
+            payload["follow_up"] = True
         if self.platform:
             payload["platform"] = self.platform
         return payload
@@ -148,9 +153,12 @@ class BrainClient:
                               headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
             try:
                 with urlopen(request, timeout=timeout) as response:
-                    text = json.loads(response.read().decode("utf-8")).get("text")
-                if isinstance(text, str):
-                    return text
+                    answer = json.loads(response.read().decode("utf-8"))
+                if isinstance(answer.get("text"), str):
+                    from .ears import Heard
+                    heard = Heard(answer["text"])
+                    heard.named = answer.get("named") if isinstance(answer.get("named"), bool) else None
+                    return heard
             except (URLError, OSError, ValueError):
                 continue
         return None
