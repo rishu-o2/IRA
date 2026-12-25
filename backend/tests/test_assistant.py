@@ -146,7 +146,7 @@ def test_every_capability_handler_takes_the_arguments_it_advertises():
     # parameter names fails every time ("unexpected keyword argument").
     import inspect
     for name, capability in CAPABILITIES.items():
-        assert list(inspect.signature(capability.handler).parameters) == list(capability.schema), name
+        assert list(inspect.signature(capability.handler).parameters) == [*capability.schema, *(["agreed"] if capability.asks else [])], name
 
 
 def test_announce_speaks_through_the_voice_session(monkeypatch):

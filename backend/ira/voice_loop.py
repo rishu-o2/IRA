@@ -102,7 +102,8 @@ class VoiceSession:
 
     def start(self) -> None:
         self.ears.start()
-        from .watch import BatteryWatch
+        from .watch import BatteryWatch, LaptopWatch
+        LaptopWatch(self.say).start()    # the drive nearly full, the internet gone
         BatteryWatch(self.say).start()   # IRA warns about a low battery without being asked
 
     def stop(self) -> None:
@@ -119,7 +120,7 @@ class VoiceSession:
         self.reply = text
         self.updated = time.time()
         # only a question leaves the ears open for an answer without "IRA"
-        self.ears.conversing = expects_answer(text) or getattr(self.ears, "interpreting", False)
+        self.ears.conversing = expects_answer(text) or getattr(self.ears, "interpreting", False) or getattr(self.ears, "talking", False)
         self.mouth.say(text, private=private)
 
     def confirm(self, capability: str) -> bool:
@@ -212,7 +213,9 @@ class VoiceSession:
                     brain.follow_up = False
             if gen != self._command_gen:
                 return  # the owner already asked something newer
-            self.ears.interpreting = getattr(response, "listen", False)
+            # talking freely: like interpreter mode the ears stay open, but only for the owner's voice
+            self.ears.talking = getattr(response, "talk", False)
+            self.ears.interpreting = getattr(response, "listen", False) and not self.ears.talking
             if getattr(response, "voice", ""):
                 from .mouth import speak_as
                 speak_as(response.text, response.voice)

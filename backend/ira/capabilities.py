@@ -29,6 +29,10 @@ class Capability:
     # Only for requests the owner made on this laptop (instant commands): never offered to
     # IRA-OS, and refused when an action comes from the brain or another device.
     local_only: bool = False
+    # Texts that may be longer than usual: the brain writes a whole report into one of these.
+    long: frozenset[str] = frozenset()
+    # The handler asks the owner itself when it finds something risky: it is given ``agreed``.
+    asks: bool = False
 
     def validate(self, args: Any) -> dict[str, Any]:
         if not isinstance(args, dict) or set(args) != set(self.schema):
@@ -43,8 +47,9 @@ class Capability:
                 valid = isinstance(value, expected)
             if not valid:
                 raise ValueError(f"{name} must be {expected.__name__}")
-            if isinstance(value, str) and (not value.strip() or len(value) > 2048):
-                raise ValueError(f"{name} must be a non-empty string of at most 2048 characters")
+            most = 120_000 if name in self.long else 2048
+            if isinstance(value, str) and (not value.strip() or len(value) > most):
+                raise ValueError(f"{name} must be a non-empty string of at most {most} characters")
             if self.ranges and name in self.ranges:
                 low, high = self.ranges[name]
                 if not low <= value <= high:
@@ -74,6 +79,8 @@ def _open_url(url: str) -> str:
         raise ValueError("Only valid HTTP or HTTPS URLs are allowed")
     safe_url = parsed.geturl()
     actions.webbrowser.open(safe_url)
+    from .hands_on import site_opened
+    site_opened()
     return "Opened the requested website."
 
 
@@ -245,6 +252,21 @@ def _read_document(name: str) -> str:
     return desk.read_document(name)
 
 
+def _click_on(name: str, agreed: Any = None) -> str:
+    from . import hands_on
+    return hands_on.click_on(name, agreed)
+
+
+def _fill_in(field: str, text: str) -> str:
+    from . import hands_on
+    return hands_on.fill_in(field, text)
+
+
+def _make_document(kind: str, title: str, content: str) -> str:
+    from . import office
+    return office.make_document(kind, title, content)
+
+
 def _open_file(name: str) -> str:
     from . import desk
     return desk.open_file(name)
@@ -284,13 +306,16 @@ CAPABILITIES: dict[str, Capability] = {
     "close_app": Capability(_close_app, {"app_name": str}),
     "find_file": Capability(_find_file, {"name": str}),
     "read_document": Capability(_read_document, {"name": str}),
+    "click_on": Capability(_click_on, {"name": str}, asks=True),
+    "fill_in": Capability(_fill_in, {"field": str, "text": str}),
+    "make_document": Capability(_make_document, {"kind": str, "title": str, "content": str}, long=frozenset({"content"})),
     "open_file": Capability(_open_file, {"name": str}),
     "open_folder": Capability(_open_folder, {"name": str}),
     "sleep_laptop": Capability(_sleep_laptop, {}),
 }
 
 # Steps that only make sense when the ones before them worked.
-NEEDS_THE_STEP_BEFORE = frozenset({"type_text", "press_keys"})
+NEEDS_THE_STEP_BEFORE = frozenset({"type_text", "press_keys", "click_on", "fill_in"})
 
 # This local list remains authoritative if additional high-impact capabilities are added.
 SENSITIVE_CAPABILITIES = frozenset({"send_message", "send_email", "delete_file", "move_file", "purchase", "run_command"})
@@ -351,7 +376,7 @@ class ActionExecutor:
             requires_confirmation = action.get("requires_confirmation") is True or _requires_local_confirmation(capability_name)
             if requires_confirmation and (self.confirm is None or not self.confirm(capability_name)):
                 return False, f"Cancelled {capability_name}; confirmation was not given."
-            return True, str(capability.handler(**args))
+            return True, str(capability.handler(**args, **({"agreed": self.confirm} if capability.asks else {})))
         except Exception as exc:
             logger.warning("Refused or failed brain action (%s)", capability_name if isinstance(capability_name, str) else "invalid")
             return False, f"Action refused: {exc}"
@@ -403,6 +428,9 @@ DESCRIPTIONS = {
     "close_app": "Close an app that is open on the laptop (it may ask to save)",
     "find_file": "Look for a file by name in the owner's Desktop, Documents, Downloads, Pictures, Music, Videos and say what was found",
     "read_document": "Get the text of a PDF, Word, PowerPoint or text file by name, so you can answer about it, summarise or check it (name may start with 'latest')",
+    "click_on": "Click a button, link, tab or tick box by its name in the website or app in front on the laptop (asks the owner before sending, paying, deleting and the like)",
+    "fill_in": "Write text into a box of the website or app in front on the laptop. field: the box's name, e.g. Search, City. Never passwords or card details",
+    "make_document": "Make a file on the laptop. kind: presentation, word or pdf. title: its name. content: ONLY a short plan of what it should cover and how long; the full text is written from it later",
     "open_file": "Open a document, picture, song or video by name from the owner's folders on the laptop",
     "open_folder": "Open one of: Desktop, Documents, Downloads, Pictures, Music, Videos",
     "sleep_laptop": "Put the laptop to sleep",

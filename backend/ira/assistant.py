@@ -42,6 +42,7 @@ class AssistantResponse:
     confirmations: list[dict] = field(default_factory=list)
     voice: str = ""        # the voice for a translation, when it isn't the usual one
     listen: bool = False   # interpreter mode: keep listening, whoever speaks
+    talk: bool = False     # talking freely: keep listening to the owner
 
 
 # Requests done here that the brain counts to notice habits. Never the screen, files or anything typed.
@@ -95,12 +96,12 @@ class IRAAssistant:
             # Only the laptop itself may mark an action as asked for here (local-only actions).
             actions = [{k: v for k, v in a.items() if k != "source"} if isinstance(a, dict) else a for a in actions]
         confirmations = frame.get("confirmations", [])
-        self.interpreting = frame.get("listen") is True
+        self.interpreting = frame.get("listen") is True      # everything goes to the brain, "stop" and "what's the time" too
         voice = frame.get("voice")
         return AssistantResponse(reply, actions=actions if isinstance(actions, list) else [],
                                  confirmations=confirmations if isinstance(confirmations, list) else [],
                                  voice=voice if isinstance(voice, str) and re.fullmatch(r"[A-Za-z-]{5,40}", voice) else "",
-                                 listen=self.interpreting)
+                                 listen=self.interpreting, talk=frame.get("talk") is True)
 
     def execute_actions(self, actions: list[dict]) -> list[str]:
         return self.action_executor.execute(actions)
