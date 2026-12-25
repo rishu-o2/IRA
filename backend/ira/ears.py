@@ -163,6 +163,29 @@ def load_models() -> tuple[Transcriber, Transcriber]:
     return wake, stt
 
 
+EARLY_S = 0.5        # seconds of silence after which the recording is already sent to be written down
+
+
+class Early:
+    """The recording being written down while the owner's pause is still being waited out."""
+
+    def __init__(self, hear: Callable[[bytes], str | None], wav: bytes) -> None:
+        self._answer: queue.Queue[str | None] = queue.Queue()
+
+        def ask() -> None:
+            try:
+                self._answer.put(hear(wav))
+            except Exception:
+                self._answer.put(None)
+        threading.Thread(target=ask, daemon=True, name="ira-hear-early").start()
+
+    def result(self, timeout: float = 20.0) -> str | None:
+        try:
+            return self._answer.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+
 class Ears:
     """Listens on the mic on its own thread and hands each command to ``on_command``."""
 
@@ -352,11 +375,17 @@ class Ears:
         """Record until the owner pauses, then transcribe. ``voiced``: ``frames`` already hold speech.
         ``called``: the owner pressed the button, so IRA's name isn't needed."""
         start = last_voice = self._clock()
+        early: Early | None = None      # written down during the pause that may be the end
+        tries = 0
         while self._clock() - start < 20:
             chunk = self._read(stream)
             frames.append(chunk)
             if rms(chunk) > max(noise * 2.5, 400):
                 last_voice, voiced = self._clock(), True
+                early = None            # they went on: that was only half of it
+            elif voiced and early is None and tries < 3 and self.hear_remote is not None and self._clock() - last_voice > EARLY_S < self.pause_s:
+                tries += 1
+                early = Early(self.hear_remote, to_wav(np.concatenate(frames).astype(np.float32) / 32768.0))
             if voiced and self._clock() - last_voice > self.pause_s:
                 break
             if not voiced and self._clock() - start > 5:
@@ -366,7 +395,7 @@ class Ears:
         text = None
         if self.hear_remote is not None:
             try:
-                text = self.hear_remote(to_wav(audio))
+                text = early.result() if early is not None else self.hear_remote(to_wav(audio))
             except Exception:
                 logger.debug("The brain could not write down the recording", exc_info=True)
         if text is None:  # no brain, or it couldn't: this laptop's own speech-to-text (English only)

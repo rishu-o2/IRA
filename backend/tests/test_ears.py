@@ -383,3 +383,14 @@ def test_only_a_question_leaves_the_ears_open():
         assert expects_answer(text), text
     for text in ("Can I help you with anything else?", "Done, boss. क्या मैं किसी और काम में मदद करूँ?", "Kya main aapki madad karun?", "It's ten, boss.", "", "You asked what? I did that already.", "Opening Chrome."):
         assert not expects_answer(text), text
+
+
+def test_the_recording_is_written_down_during_the_pause():
+    for script, calls in (([("quiet", 10), ("loud", 25), ("quiet", 25)], 1), ([("quiet", 10), ("loud", 20), ("quiet", 9), ("loud", 10), ("quiet", 25)], 2)):
+        sent = []
+
+        def setup(ears, mic, mouth):
+            ears.hear_remote = lambda wav: sent.append(len(wav)) or heard("open Chrome" if len(sent) == calls else "half", True)
+        r = run_ears(script, wake_texts=["Hey Ira"], setup=setup)
+        # going on after a short pause makes the first half useless: only the whole sentence is acted on
+        assert r.commands == ["open Chrome"] and len(sent) == calls and sent == sorted(sent)

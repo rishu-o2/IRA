@@ -39,6 +39,10 @@ def matches_line(heard: str | None, line: str) -> bool:
     return bool(wanted) and len(wanted & got) >= 0.5 * len(wanted)
 
 
+PATIENCE_S = 3.0        # seconds without an answer before IRA says so
+MOMENT, MOMENT_HI = "One moment.", "एक मिनट।"
+
+
 class VoiceSession:
     def __init__(self, assistant: Any, mouth: Mouth | None = None, ears: Ears | None = None,
                  voice_id: VoiceID | None = None) -> None:
@@ -102,6 +106,7 @@ class VoiceSession:
 
     def start(self) -> None:
         self.ears.start()
+        self.mouth.keep_ready(MOMENT, MOMENT_HI)
         from .watch import BatteryWatch, LaptopWatch
         LaptopWatch(self.say).start()    # the drive nearly full, the internet gone
         BatteryWatch(self.say).start()   # IRA warns about a low battery without being asked
@@ -186,6 +191,13 @@ class VoiceSession:
         self._set_enroll(0, "Voice ID is off. IRA listens to everyone." if had else "")
         return had
 
+    def _one_moment(self, gen: int, text: str) -> None:
+        """A long answer: say that the owner was heard, rather than leaving them in silence."""
+        line = MOMENT_HI if re.search("[\u0900-\u097F]", text) else MOMENT
+        if gen == self._command_gen and not self.mouth.speaking and getattr(self.mouth, "is_ready", lambda _: False)(line) \
+                and not getattr(self.ears, "follow_up_heard", False):      # that may have been said to somebody else
+            self.mouth.say(line)
+
     # -- one spoken command --------------------------------------------------------------------
 
     def handle_command(self, text: str) -> None:
@@ -203,12 +215,16 @@ class VoiceSession:
                     self.say("We are already learning your voice.")
                 return
             self._set_state("thinking")
+            waiting = threading.Timer(PATIENCE_S, self._one_moment, args=(gen, text))
+            waiting.daemon = True
+            waiting.start()
             brain = getattr(self.assistant, "brain_client", None)
             if brain is not None:
                 brain.follow_up = getattr(self.ears, "follow_up_heard", False)
             try:
                 response = self.assistant.handle(text)
             finally:
+                waiting.cancel()
                 if brain is not None:
                     brain.follow_up = False
             if gen != self._command_gen:
