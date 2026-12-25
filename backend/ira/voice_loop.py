@@ -202,6 +202,10 @@ class VoiceSession:
             response = self.assistant.handle(text)
             if gen != self._command_gen:
                 return  # the owner already asked something newer
+            self.ears.interpreting = getattr(response, "listen", False)
+            if getattr(response, "voice", ""):
+                from .mouth import speak_as
+                speak_as(response.text, response.voice)
             self.say(response.text)
             if response.actions or response.confirmations:
                 self.mouth.wait()

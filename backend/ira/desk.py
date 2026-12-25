@@ -78,17 +78,62 @@ def _user32():
     return ctypes.windll.user32
 
 
+_expected: tuple[str, float] = ("", 0.0)   # the app just opened for the owner, which typing is meant for
+EXPECT_SECONDS = 25.0
+
+
+def expect(app_name: str) -> None:
+    """``app_name`` was just opened or brought forward: what is typed next is for it."""
+    global _expected
+    _expected = (app_name, time.monotonic())
+
+
+def _in_front() -> tuple[int, str, str] | None:
+    import win32gui
+    handle = win32gui.GetForegroundWindow()
+    return next((w for w in _windows() if w[0] == handle), None)
+
+
+def aim(wait: float = 6.0) -> None:
+    """Before typing in a job like "open Notepad and type ...": wait until that app is in front.
+
+    Typing whatever happens to be open would put the words, or Ctrl+W, in the wrong window.
+    """
+    global _expected
+    app, since = _expected
+    if not app or time.monotonic() - since > EXPECT_SECONDS:
+        return
+    end = time.monotonic() + wait
+    asked = False
+    while True:
+        front = _in_front()
+        if front is not None and match_windows(app, [front]):
+            _expected = (app, time.monotonic())
+            return
+        if time.monotonic() > end:
+            raise ActionError(f"{app} didn't come to the front, so I didn't type anything.")
+        if not asked and match_windows(app, _windows()) and time.monotonic() > end - wait / 2:
+            asked = True
+            try:
+                switch_to_app(app)
+            except ActionError:
+                pass
+        time.sleep(0.2)
+
+
 def press_keys(keys: str) -> str:
     try:
         codes = parse_keys(keys)
     except ValueError as exc:
         raise ActionError(str(exc)) from exc
+    aim()
     user32 = _user32()
     for code in codes:
         user32.keybd_event(code, 0, 0, 0)
     time.sleep(0.05)
     for code in reversed(codes):
         user32.keybd_event(code, 0, 0x0002, 0)
+    time.sleep(0.5)   # a shortcut often opens something (Save as...) that the next step types into
     return ""
 
 
@@ -109,6 +154,7 @@ def type_text(text: str) -> str:
     text = text.replace("\r\n", "\n")[:MAX_TYPED]
     if not text.strip():
         raise ActionError("There is nothing to type.")
+    aim()
     user32 = _user32()
     units = text.encode("utf-16-le")
     for i in range(0, len(units), 2):
@@ -263,6 +309,7 @@ def switch_to_app(app_name: str) -> str:
         win32gui.SetForegroundWindow(handle)
     except Exception as exc:
         raise ActionError(f"I couldn't bring {app_name} to the front.") from exc
+    expect(app_name)
     return ""
 
 

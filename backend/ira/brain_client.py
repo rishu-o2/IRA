@@ -240,6 +240,11 @@ class BrainClient:
             logger.warning("Ignoring malformed IRA-OS reply frame (remembered must be a list)")
             return None
         parsed = {"reply": frame["reply"], "actions": actions, "remembered": remembered}
+        # A translation names its voice, and interpreter mode asks to keep listening.
+        if isinstance(frame.get("voice"), str):
+            parsed["voice"] = frame["voice"]
+        if frame.get("listen") is True:
+            parsed["listen"] = True
         for key in ("dispatched", "confirmations"):
             value = frame.get(key)
             if isinstance(value, list):

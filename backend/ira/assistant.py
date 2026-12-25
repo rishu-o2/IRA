@@ -40,9 +40,13 @@ class AssistantResponse:
     actions: list[dict] = field(default_factory=list)
     # Risky actions on other devices that IRA-OS wants the owner to approve here.
     confirmations: list[dict] = field(default_factory=list)
+    voice: str = ""        # the voice for a translation, when it isn't the usual one
+    listen: bool = False   # interpreter mode: keep listening, whoever speaks
 
 
 class IRAAssistant:
+    interpreting = False   # the last answer asked to keep translating what is heard
+
     def __init__(self, conversation: GeminiConversation | None = None, brain_client: BrainClient | None = None,
                  action_executor: ActionExecutor | None = None, confirmation_callback=None) -> None:
         self.conversation = conversation or GeminiConversation()
@@ -66,7 +70,8 @@ class IRAAssistant:
             return AssistantResponse("I'm here. Tell me what you want to do.", handled=False)
         # Simple requests (time, volume, open a known app...) are answered here at once.
         from .instant import instant_reply
-        instant = instant_reply(message, self.brain_client.device_id)
+        # In interpreter mode "what's the time?" is something to translate, not a question to IRA.
+        instant = None if self.interpreting else instant_reply(message, self.brain_client.device_id)
         if instant is not None:
             return instant
         started = time.perf_counter()
@@ -83,8 +88,12 @@ class IRAAssistant:
             # Only the laptop itself may mark an action as asked for here (local-only actions).
             actions = [{k: v for k, v in a.items() if k != "source"} if isinstance(a, dict) else a for a in actions]
         confirmations = frame.get("confirmations", [])
+        self.interpreting = frame.get("listen") is True
+        voice = frame.get("voice")
         return AssistantResponse(reply, actions=actions if isinstance(actions, list) else [],
-                                 confirmations=confirmations if isinstance(confirmations, list) else [])
+                                 confirmations=confirmations if isinstance(confirmations, list) else [],
+                                 voice=voice if isinstance(voice, str) and re.fullmatch(r"[A-Za-z-]{5,40}", voice) else "",
+                                 listen=self.interpreting)
 
     def execute_actions(self, actions: list[dict]) -> list[str]:
         return self.action_executor.execute(actions)

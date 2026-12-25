@@ -115,3 +115,12 @@ def test_a_long_reply_starts_with_its_first_sentence_alone():
     assert chunks[0] == "It's 16 degrees in Phagwara right now."
     assert len(chunks) == 2 and " ".join(chunks) == long
     assert chunk_reply("Sure. Opening Chrome.") == ["Sure. Opening Chrome."]  # short replies stay whole
+
+
+def test_a_translation_is_spoken_in_its_own_voice():
+    from ira import mouth
+    assert mouth.voice_for("நன்றி") == "ta-IN-PallaviNeural" and mouth.voice_for("नमस्ते") == "hi-IN-SwaraNeural"
+    mouth.speak_as("Merci beaucoup. À demain.", "fr-FR-YvetteNeural")
+    assert mouth.voice_for("À demain.") == "fr-FR-YvetteNeural"
+    assert mouth.voice_for("It's ten, boss.").startswith("en-IN")
+    mouth.speak_as("", "")

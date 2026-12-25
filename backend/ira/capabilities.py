@@ -58,6 +58,8 @@ def _open_app(app_name: str) -> str:
     alias = APP_ALIASES.get(normalized)
     if not alias:
         raise ValueError("App is not in the known-apps allowlist")
+    from .desk import expect
+    expect(alias)
     try:
         return actions.open_app(alias)
     except actions.ActionError:
@@ -281,6 +283,9 @@ CAPABILITIES: dict[str, Capability] = {
     "sleep_laptop": Capability(_sleep_laptop, {}),
 }
 
+# Steps that only make sense when the ones before them worked.
+NEEDS_THE_STEP_BEFORE = frozenset({"type_text", "press_keys"})
+
 # This local list remains authoritative if additional high-impact capabilities are added.
 SENSITIVE_CAPABILITIES = frozenset({"send_message", "send_email", "delete_file", "move_file", "purchase", "run_command"})
 
@@ -301,6 +306,7 @@ class ActionExecutor:
         if not isinstance(actions_list, list):
             return []
         results: list[str] = []
+        failed = False
         for action in actions_list[:20]:
             if not isinstance(action, dict):
                 logger.warning("Ignoring malformed brain action")
@@ -308,7 +314,12 @@ class ActionExecutor:
             if action.get("device") != self.device_id:
                 logger.info("Ignoring action addressed to another device")
                 continue
-            results.append(self.execute_one(action)[1])
+            if failed and action.get("capability") in NEEDS_THE_STEP_BEFORE:
+                continue  # Notepad didn't open: don't type its text somewhere else
+            ok, said = self.execute_one(action)
+            failed = failed or not ok
+            if said:
+                results.append(said)
         return results
 
     def execute_remote(self, frame: dict[str, Any]) -> tuple[bool, str]:

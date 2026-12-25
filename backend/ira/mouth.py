@@ -85,13 +85,38 @@ def is_echo(heard: str, said: list[str]) -> bool:
     return len(words) >= 2 and sum(w in spoken for w in words) >= 0.7 * len(words)
 
 
+# Scripts that name their language by themselves; the brain names the voice for the rest (French, Marathi).
+_SCRIPTS = [("஀", "௿", "ta-IN-PallaviNeural"), ("ఀ", "౿", "te-IN-ShrutiNeural"),
+            ("ঀ", "৿", "bn-IN-TanishaaNeural"), ("઀", "૿", "gu-IN-DhwaniNeural"),
+            ("ಀ", "೿", "kn-IN-SapnaNeural"), ("ഀ", "ൿ", "ml-IN-SobhanaNeural"),
+            ("぀", "ヿ", "ja-JP-NanamiNeural"), ("가", "힯", "ko-KR-SunHiNeural"),
+            ("Ѐ", "ӿ", "ru-RU-SvetlanaNeural")]
+_told: tuple[str, str] = ("", "")   # the translation being spoken and its voice
+
+
+def speak_as(text: str, voice: str) -> None:
+    """``text``, about to be said, is in another language: use ``voice`` for it."""
+    global _told
+    _told = (" ".join(text.split()), voice)
+
+
+def voice_for(text: str) -> str:
+    wanted = " ".join(text.split())
+    if _told[1] and wanted and wanted in _told[0]:
+        return _told[1]
+    for first, last, voice in _SCRIPTS:
+        if sum(first <= c <= last for c in wanted) * 2 > sum(c.isalpha() for c in wanted):
+            return voice
+    return (os.getenv("IRA_HINDI_VOICE", "hi-IN-SwaraNeural") if _DEVANAGARI.search(text)
+            else os.getenv("IRA_VOICE", "en-IN-NeerjaExpressiveNeural"))
+
+
 def edge_synth(text: str) -> tuple[np.ndarray, int]:
     """Text -> (mono float32 audio, sample rate) from an Edge neural voice. Needs internet."""
     import edge_tts
     from faster_whisper.audio import decode_audio
 
-    voice = (os.getenv("IRA_HINDI_VOICE", "hi-IN-SwaraNeural") if _DEVANAGARI.search(text)
-             else os.getenv("IRA_VOICE", "en-IN-NeerjaExpressiveNeural"))
+    voice = voice_for(text)
 
     async def grab() -> bytes:
         data = bytearray()

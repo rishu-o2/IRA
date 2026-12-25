@@ -16,13 +16,12 @@ const startupDir = path.join(
   "Startup"
 );
 const frontendDir = path.resolve(__dirname, "..");
-const npmCmd = path.join(process.env.ProgramFiles || "C:\\Program Files", "nodejs", "npm.cmd");
 const startupFile = path.join(startupDir, "IRA.cmd");
 
 const command = [
   "@echo off",
   `cd /d "${frontendDir}"`,
-  `start "" /min "${npmCmd}" run desktop -- --start-minimized`,
+  `start "" /min "${process.execPath}" scripts\\desktop-start.js --start-minimized`,
   ""
 ].join("\r\n");
 

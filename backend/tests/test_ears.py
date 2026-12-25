@@ -334,3 +334,16 @@ def test_yes_and_stop_in_hindi():
     for stop in ("रुको", "बस", "चुप"):
         assert is_stop(stop), stop
     assert not is_yes("हाँ तो आज मौसम कैसा है") and not is_yes("नहीं") and not is_stop("बस स्टैंड कहाँ है")
+
+
+def test_in_interpreter_mode_anybody_may_speak_and_stop_reaches_the_brain():
+    def setup(ears, mic, mouth):
+        ears.interpreting = ears.conversing = True
+        mouth.last_spoke = mic.now
+        ears._is_owner = lambda audio, allow_short=False: False
+    r = run_ears([("quiet", 3), ("loud", 12), ("quiet", 20)], stt_texts=["stop"], setup=setup)
+    assert r.commands == ["stop"] and r.mouth.stops == 0
+    def owner_only(ears, mic, mouth):
+        setup(ears, mic, mouth)
+        ears.interpreting = False
+    assert run_ears([("quiet", 3), ("loud", 12), ("quiet", 20)], stt_texts=["where is the station"], setup=owner_only).commands == []

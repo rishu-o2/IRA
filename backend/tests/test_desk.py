@@ -70,3 +70,51 @@ def test_a_screenshot_is_saved(tmp_path):
     except desk.ActionError:
         pytest.skip("no screen to capture here")
     assert "Screenshot saved" in said and len(list(tmp_path.glob("Screenshot *.png"))) == 1
+
+
+# -- jobs with several steps: typing goes only into the app that was opened for it --------------
+
+
+@pytest.fixture
+def notepad(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(desk.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(desk.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(desk, "_expected", ("", 0.0))
+    state = {"front": (9, "Chat - Google Chrome", "chrome.exe"), "after": 1e9, "clock": clock}
+    monkeypatch.setattr(desk, "_in_front", lambda: (1, "Untitled - Notepad", "notepad.exe") if clock[0] >= state["after"] else state["front"])
+    monkeypatch.setattr(desk, "_windows", lambda: [state["front"]])
+    return state
+
+
+def test_typing_waits_for_the_app_that_was_opened(notepad):
+    desk.expect("notepad")
+    notepad["after"] = 102.0          # it takes two seconds to open
+    desk.aim()
+    assert notepad["clock"][0] >= 102.0
+
+
+def test_nothing_is_typed_when_the_app_never_comes_to_the_front(notepad):
+    desk.expect("notepad")
+    with pytest.raises(desk.ActionError, match="didn't type anything"):
+        desk.aim()
+
+
+def test_typing_on_its_own_goes_to_the_open_window(notepad):
+    desk.aim()                        # nothing was opened for it
+    desk.expect("notepad")
+    notepad["clock"][0] += 60         # or that was a while ago
+    desk.aim()
+
+
+def test_a_failed_step_is_not_followed_by_typing(monkeypatch):
+    from ira.capabilities import ActionExecutor
+    ran = []
+    def one(self, action):
+        ran.append(action["capability"])
+        return action["capability"] != "open_app", "" if action["capability"] == "press_keys" else action["capability"]
+    monkeypatch.setattr(ActionExecutor, "execute_one", one)
+    steps = [{"device": "d", "capability": c, "args": {}} for c in ("open_app", "type_text", "press_keys", "set_volume")]
+    assert ActionExecutor("d").execute(steps) == ["open_app", "set_volume"] and ran == ["open_app", "set_volume"]
+    ran.clear()
+    assert ActionExecutor("d").execute(steps[1:]) == ["type_text", "set_volume"] and len(ran) == 3   # silent steps say nothing
