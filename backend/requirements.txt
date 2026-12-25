@@ -11,3 +11,4 @@ edge-tts>=7.0,<8
 comtypes>=1.4; platform_system == "Windows"
 pillow>=10
 pypdf>=5,<7
+vosk>=0.3.45,<0.4
