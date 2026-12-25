@@ -180,6 +180,7 @@ class Ears:
         self.set_state = set_state
         self.on_heard = on_heard
         self.models = models
+        self.spotter: Any = None   # a second listener for the name (wake_name.NameSpotter)
         self.open_stream = open_stream or self._open_mic
         self.follow_up_s = float(os.getenv("IRA_FOLLOW_UP_SECONDS", "8"))
         self.pause_s = float(os.getenv("IRA_PAUSE_SECONDS", "1.1"))
@@ -245,6 +246,9 @@ class Ears:
         if self.models is None:
             self.set_state("starting")
             self.models = load_models()
+            from .wake_name import NameSpotter
+            self.spotter = NameSpotter()
+            self.spotter.start()
         wake, stt = self.models
         while self.running:
             try:
@@ -328,12 +332,19 @@ class Ears:
         segments, _ = wake.transcribe(audio, language="en", beam_size=1, initial_prompt=WAKE_HINT,
                                       without_timestamps=True)
         heard = " ".join(segment.text for segment in segments).strip()
-        hit = is_wake(heard)
+        hit = by = is_wake(heard) and "WAKE"
+        # Whisper misses the name in many Indian voices. Not while IRA talks: its own "Iran" would cut it off.
+        if not hit and self.spotter is not None and not self.mouth.speaking:
+            try:
+                hit = by = self.spotter.hears(audio) and "WAKE (name)"
+            except Exception:
+                logger.warning("The second listener failed; going on with Whisper only", exc_info=True)
+                self.spotter = None
         # What was heard is only logged with IRA_VOICE_DEBUG=1, for tuning IRA_WAKE_WORDS.
         shown = repr(heard[:80]) if os.getenv("IRA_VOICE_DEBUG") == "1" else f"{len(heard.split())} words"
         logger.info("Wake check (%.1fs, peak %.0f, noise %.0f): %s -> %s",
-                    len(audio) / SAMPLE_RATE, peak, noise, shown, "WAKE" if hit else "no")
-        return hit
+                    len(audio) / SAMPLE_RATE, peak, noise, shown, by or "no")
+        return bool(hit)
 
     def _hear(self, stream: Stream, stt: Transcriber, frames: list[np.ndarray], noise: float, wake_word: bool,
               voiced: bool = True, called: bool = False) -> None:
