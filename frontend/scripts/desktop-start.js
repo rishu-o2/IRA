@@ -1,4 +1,4 @@
-const { spawn } = require("child_process");
+const { spawn, spawnSync } = require("child_process");
 const http = require("http");
 const path = require("path");
 
@@ -50,10 +50,19 @@ function spawnVite() {
   return child;
 }
 
-function spawnElectron() {
+// "Quit IRA" means all of it: without this the backend would keep the microphone on, out of sight.
+function stopAll(children) {
+  for (const child of children) {
+    if (child && child.pid) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+  }
+}
+
+function spawnElectron(others) {
   const electronCmd = require("electron");
-  const electronArgs = [".", ...process.argv.slice(2)];
-  const electronEnv = { ...process.env };
+  const electronArgs = [".", ...process.argv.slice(2).filter((arg) => arg !== "--supervised")];
+  // The app writes its own start-at-login file and needs to know which Node.js to put in it. npm sets
+  // this; started without npm it was missing, and the file was rewritten to one that needs npm.
+  const electronEnv = { npm_node_execpath: process.execPath, ...process.env };
 
   delete electronEnv.ELECTRON_RUN_AS_NODE;
   delete electronEnv.ELECTRON_NO_ATTACH_CONSOLE;
@@ -65,12 +74,26 @@ function spawnElectron() {
     shell: false,
   });
   child.on("exit", (code) => {
-    process.exit(code);
+    // After a crash too: the next start then owns its backend, so quitting later really stops it.
+    stopAll(others);
+    process.exit(code === null ? 1 : code);
   });
   return child;
 }
 
 (async () => {
+  if (process.platform === "win32" && !process.argv.includes("--supervised")) {
+    // Hand over to the keeper, which has no window to close by accident and restarts IRA if it stops.
+    spawn(process.execPath, [path.join(__dirname, "keep-running.js"), ...process.argv.slice(2)], {
+      cwd: path.resolve(__dirname, ".."),
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    }).unref();
+    console.log("IRA is starting. Its log is %APPDATA%\\IRA\\desktop.log");
+    return;
+  }
+
   const backendUp = await checkServer(BACKEND_URL);
   let backendProcess = null;
 
@@ -119,7 +142,7 @@ function spawnElectron() {
     console.log("Reusing existing Vite server on port 5173.");
   }
 
-  spawnElectron();
+  spawnElectron([backendProcess, viteProcess]);
 
   process.on("SIGINT", () => {
     if (backendProcess) {

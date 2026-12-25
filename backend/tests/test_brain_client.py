@@ -171,3 +171,11 @@ def test_hear_posts_the_recording_and_returns_the_text(monkeypatch):
 
     monkeypatch.setattr(bc, "urlopen", down)
     assert client.hear(b"RIFF....WAVE") is None
+
+
+def test_a_reply_keeps_its_voice_and_the_wish_to_keep_listening():
+    from ira.brain_client import BrainClient
+    frame = BrainClient._parse_frame({"reply": "Merci.", "actions": [], "voice": "fr-FR-YvetteNeural", "listen": True})
+    assert frame["voice"] == "fr-FR-YvetteNeural" and frame["listen"] is True
+    plain = BrainClient._parse_frame({"reply": "Hi", "listen": "yes", "voice": 3})
+    assert "listen" not in plain and "voice" not in plain

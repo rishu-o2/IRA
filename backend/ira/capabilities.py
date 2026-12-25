@@ -58,6 +58,8 @@ def _open_app(app_name: str) -> str:
     alias = APP_ALIASES.get(normalized)
     if not alias:
         raise ValueError("App is not in the known-apps allowlist")
+    from .desk import expect
+    expect(alias)
     try:
         return actions.open_app(alias)
     except actions.ActionError:
@@ -163,9 +165,9 @@ def _battery_status() -> str:
 
 
 def _read_screen(question: str) -> str:
-    from .screen import ScreenError, describe
+    from .screen import ScreenError, look
     try:
-        return describe(question)
+        return look(question)
     except ScreenError as exc:
         raise actions.ActionError(str(exc)) from exc
 
@@ -238,6 +240,11 @@ def _find_file(name: str) -> str:
     return desk.find_file(name)
 
 
+def _read_document(name: str) -> str:
+    from . import desk
+    return desk.read_document(name)
+
+
 def _open_file(name: str) -> str:
     from . import desk
     return desk.open_file(name)
@@ -276,10 +283,14 @@ CAPABILITIES: dict[str, Capability] = {
     "switch_to_app": Capability(_switch_to_app, {"app_name": str}),
     "close_app": Capability(_close_app, {"app_name": str}),
     "find_file": Capability(_find_file, {"name": str}),
+    "read_document": Capability(_read_document, {"name": str}),
     "open_file": Capability(_open_file, {"name": str}),
     "open_folder": Capability(_open_folder, {"name": str}),
     "sleep_laptop": Capability(_sleep_laptop, {}),
 }
+
+# Steps that only make sense when the ones before them worked.
+NEEDS_THE_STEP_BEFORE = frozenset({"type_text", "press_keys"})
 
 # This local list remains authoritative if additional high-impact capabilities are added.
 SENSITIVE_CAPABILITIES = frozenset({"send_message", "send_email", "delete_file", "move_file", "purchase", "run_command"})
@@ -301,6 +312,7 @@ class ActionExecutor:
         if not isinstance(actions_list, list):
             return []
         results: list[str] = []
+        failed = False
         for action in actions_list[:20]:
             if not isinstance(action, dict):
                 logger.warning("Ignoring malformed brain action")
@@ -308,7 +320,12 @@ class ActionExecutor:
             if action.get("device") != self.device_id:
                 logger.info("Ignoring action addressed to another device")
                 continue
-            results.append(self.execute_one(action)[1])
+            if failed and action.get("capability") in NEEDS_THE_STEP_BEFORE:
+                continue  # Notepad didn't open: don't type its text somewhere else
+            ok, said = self.execute_one(action)
+            failed = failed or not ok
+            if said:
+                results.append(said)
         return results
 
     def execute_remote(self, frame: dict[str, Any]) -> tuple[bool, str]:
@@ -385,6 +402,7 @@ DESCRIPTIONS = {
     "switch_to_app": "Bring an app that is already open on the laptop to the front",
     "close_app": "Close an app that is open on the laptop (it may ask to save)",
     "find_file": "Look for a file by name in the owner's Desktop, Documents, Downloads, Pictures, Music, Videos and say what was found",
+    "read_document": "Get the text of a PDF, Word, PowerPoint or text file by name, so you can answer about it, summarise or check it (name may start with 'latest')",
     "open_file": "Open a document, picture, song or video by name from the owner's folders on the laptop",
     "open_folder": "Open one of: Desktop, Documents, Downloads, Pictures, Music, Videos",
     "sleep_laptop": "Put the laptop to sleep",

@@ -14,6 +14,9 @@ class FakeBrain:
         self.messages = []
         self.capabilities = list(CAPABILITIES)
 
+    def did(self, capability, args):
+        pass
+
     async def request(self, message):
         self.messages.append(message)
         if self.error:
@@ -155,3 +158,33 @@ def test_announce_speaks_through_the_voice_session(monkeypatch):
     assert said == ["Reminder: call mum"] and result == ["Said it out loud on the laptop."]
     assert any(c["name"] == "announce" and c["args"] == {"text": {"type": "string"}}
                for c in capabilities.brain_capabilities())
+
+
+def test_interpreter_mode_and_the_translations_voice_come_from_the_brain():
+    from ira.assistant import IRAAssistant
+
+    class Brain:
+        device_id, frames = "laptop", [{"reply": "Merci.", "voice": "fr-FR-YvetteNeural", "listen": True},
+                                       {"reply": "Quelle heure est-il ?", "listen": True}, {"reply": "Okay.", "voice": "not a voice!"}]
+        async def request(self, text):
+            return self.frames.pop(0)
+    a = IRAAssistant(brain_client=Brain())
+    r = a.handle("be my interpreter for French")
+    assert r.voice == "fr-FR-YvetteNeural" and r.listen
+    assert a.handle("what is the time").text == "Quelle heure est-il ?"      # translated, not answered here
+    r = a.handle("stop translating")
+    assert r.voice == "" and not r.listen and "It's" in a.handle("what is the time").text
+
+
+def test_only_a_few_quick_commands_are_reported_for_habits():
+    class Brain:
+        device_id = "laptop"
+        link = None
+        told = []
+
+        def did(self, capability, args):
+            self.told.append((capability, args))
+    a = IRAAssistant(brain_client=Brain())
+    for text in ("open chrome", "set volume to 40", "what's on my screen", "what time is it", "battery"):
+        a.handle(text)
+    assert Brain.told == [("open_app", {"app_name": "chrome"}), ("set_volume", {"level": 40})]

@@ -87,6 +87,11 @@ _RULES: list[tuple[re.Pattern[str], Callable]] = [(re.compile(p, re.I), f) for p
     (r"(?:what(?:'s| is)|what do you see) on (?:my|the) screen|(?:read|look at|describe|check) (?:my|the) screen|"
      r"what am i looking at|(?:what|who) is this on (?:my|the) screen|"
      r"(?:read|summari[sz]e|explain) (?:this|what's on (?:my|the) screen)(?: for me)?", _screen),
+    # "what's this error?", "how do I fix this?", "summarise this page", "ye error kya hai"
+    (r"(?:what(?:'s| is| does)|explain|read|check|look at|help me with|fix|how (?:do|can|to)(?: i| we)? (?:fix|solve))(?: me)? "
+     r"(?:this|that|the) (?:error|message|warning|problem|popup|pop-up|window)(?: message)?(?: mean| say| about)?(?: (?:on (?:my|the) screen|for me|and .+))?|"
+     r"how (?:do|can) i fix (?:this|it)|(?:summari[sz]e|explain|read|what(?:'s| is)) this (?:page|article|document|screen|website|email)(?: about| for me)?|"
+     r"(?:ye|yeh|is) (?:error|message|screen|page) (?:kya|ka|ko|par|pe) .+|screen (?:par|pe) kya .+|(?:यह|ये|इस) (?:एरर|मैसेज|स्क्रीन|पेज) .+|स्क्रीन (?:पर|पे) क्या .+", _screen),
     (r"(?:open|launch|start|run)\s+(.+)", _open),
 ]]
 

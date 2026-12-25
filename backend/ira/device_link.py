@@ -116,6 +116,12 @@ class DeviceLink:
         """Send what the owner said and return the brain's reply frame."""
         return await self._call(self._send_and_wait, {"type": "request", "text": text})
 
+    def did(self, capability: str, args: dict[str, Any]) -> None:
+        """Tell the brain about a request that was done here without it (for noticing habits). Never waits or fails."""
+        if self.connected and self._loop is not None:
+            sent = asyncio.run_coroutine_threadsafe(self._send({"type": "did", "capability": capability, "args": args}), self._loop)
+            sent.add_done_callback(lambda f: f.cancelled() or f.exception())
+
     async def confirm(self, confirmation_id: str, approve: bool) -> dict[str, Any]:
         return await self._call(self._send_and_wait, {"type": "confirm", "id": confirmation_id, "approve": approve},
                                 confirmation_id)
@@ -281,6 +287,6 @@ class DeviceLink:
             logger.warning("Remote action failed (%s)", frame.get("capability"))
             ok, message = False, f"Action failed: {exc}"
         try:
-            await self._send({"type": "action_result", "id": action_id, "ok": bool(ok), "message": str(message)[:500]})
+            await self._send({"type": "action_result", "id": action_id, "ok": bool(ok), "message": str(message)[:6000]})
         except Exception:
             logger.info("Could not report action result; connection closed")

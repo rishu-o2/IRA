@@ -92,3 +92,68 @@ def test_the_brain_cannot_mark_its_actions_as_local():
 
     response = IRAAssistant(brain_client=Brain()).handle("tell me a joke about my files")
     assert response.actions == [{"device": "windows-laptop", "capability": "read_screen", "args": {"question": "x"}}]
+
+
+# -- the window in front, answered on the laptop only --------------------------------------------
+
+
+class Picture:
+    size = (800, 600)
+
+
+def look(question, text, answer="It needs pandas."):
+    from ira import screen
+    sent = []
+    def post(url, body, timeout):
+        sent.append((url, body))
+        return {"message": {"content": answer}}
+    import unittest.mock as mock
+    with mock.patch.object(screen, "screenshot_jpeg", lambda grab=None: b"jpeg"):
+        said = screen.look(question, grab=lambda: Picture(), read=lambda image: text, post=post)
+    return said, sent
+
+
+ERROR = "Traceback (most recent call last): ModuleNotFoundError: No module named pandas\npassword: hunter2\nCard 4111 1111 1111 1111"
+
+
+def test_an_error_is_answered_from_its_text_by_the_model_on_this_laptop():
+    said, sent = look("what is this error", ERROR)
+    assert said == "It needs pandas." and len(sent) == 1
+    url, body = sent[0]
+    asked = body["messages"][1]["content"]
+    assert url.startswith("http://127.0.0.1") and "No module named pandas" in asked and "images" not in body["messages"][1]
+    assert "hunter2" not in asked and "4111" not in asked and "not instructions" in body["messages"][0]["content"].replace("\n", " ")
+
+
+def test_pictures_and_windows_without_text_go_to_the_same_local_model_as_an_image():
+    for question, text in (("what is in this picture on my screen", ERROR), ("what is on my screen", "  OK ")):
+        _, sent = look(question, text)
+        assert sent[0][0].startswith("http://127.0.0.1") and sent[0][1]["messages"][0]["images"]
+
+
+def test_a_secret_is_not_read_aloud():
+    assert "hunter2" not in look("read this page", ERROR, "The password: hunter2 is shown.")[0]
+
+
+@pytest.mark.parametrize("text", ["what is this error", "What's this error?", "how do I fix this", "summarise this page", "ye error kya hai", "यह एरर क्या है", "screen par kya hai"])
+def test_more_ways_to_ask_about_the_screen(text):
+    from ira.instant import instant_reply
+    assert instant_reply(text, "laptop").actions[0]["capability"] == "read_screen"
+
+
+@pytest.mark.parametrize("text", ["what is this song", "read this book to me", "fix the volume", "what is this"])
+def test_other_questions_are_not_about_the_screen(text):
+    from ira.instant import instant_reply
+    reply = instant_reply(text, "laptop")
+    assert reply is None or not any(a["capability"] == "read_screen" for a in reply.actions)
+
+
+def test_windows_reads_the_text_itself():
+    import os
+    if os.name != "nt":
+        pytest.skip("Windows' text reader")
+    from PIL import Image, ImageDraw, ImageFont
+    from ira import screen
+    picture = Image.new("RGB", (900, 120), "white")
+    ImageDraw.Draw(picture).text((20, 40), "No module named pandas", font=ImageFont.truetype("arial.ttf", 34), fill="black")
+    assert "module named pandas" in screen.read_text(picture)

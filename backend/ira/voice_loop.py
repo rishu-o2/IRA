@@ -21,6 +21,7 @@ from typing import Any
 
 from .ears import Ears, is_yes
 from .mouth import Mouth
+from .screen import about_screen
 from .voice_id import LINES, SAMPLE_RATE, VoiceID
 
 logger = logging.getLogger(__name__)
@@ -113,11 +114,11 @@ class VoiceSession:
         if not on:
             self.ears.conversing = False
 
-    def say(self, text: str) -> None:
-        """Speak a reply that came from somewhere else (a typed command in the UI)."""
+    def say(self, text: str, private: bool = False) -> None:
+        """Speak a reply that came from somewhere else (a typed command in the UI). ``private``: see Mouth.say."""
         self.reply = text
         self.updated = time.time()
-        self.mouth.say(text)
+        self.mouth.say(text, private=private)
 
     def confirm(self, capability: str) -> bool:
         answer = self.ears.ask(f"Do you want me to {capability.replace('_', ' ')}? Say yes to confirm.")
@@ -202,13 +203,17 @@ class VoiceSession:
             response = self.assistant.handle(text)
             if gen != self._command_gen:
                 return  # the owner already asked something newer
+            self.ears.interpreting = getattr(response, "listen", False)
+            if getattr(response, "voice", ""):
+                from .mouth import speak_as
+                speak_as(response.text, response.voice)
             self.say(response.text)
             if response.actions or response.confirmations:
                 self.mouth.wait()
                 results = (self.assistant.execute_actions(response.actions)
                            + self.assistant.answer_confirmations(response.confirmations))
                 if results and gen == self._command_gen:
-                    self.mouth.say(" ".join(results))
+                    self.mouth.say(" ".join(results), private=about_screen(response.actions))
         except Exception:
             logger.exception("Voice command failed")
             self.mouth.say("Sorry, something went wrong.")

@@ -166,6 +166,7 @@ class Ears:
         self.pause_s = float(os.getenv("IRA_PAUSE_SECONDS", "1.1"))
         self.listening = True     # False = the mic is muted from the UI
         self.conversing = False   # True = follow-up questions need no wake word
+        self.interpreting = False  # True = translating a conversation: anybody may speak, and "stop" goes to the brain
         self.running = True
         self.manual_wake = threading.Event()  # push-to-talk: listen now, no wake word
         self.voice_id = voice_id  # VoiceID: only the owner's voice counts once it has been learned
@@ -268,7 +269,7 @@ class Ears:
             self.level = min(1.0, level / 4000)
             speaking = self.mouth.speaking
             follow = not speaking and (self._answers is not None
-                                       or (self.conversing and now - self.mouth.last_spoke < self.follow_up_s))
+                                       or (self.conversing and now - self.mouth.last_spoke < (max(20.0, self.follow_up_s) if self.interpreting else self.follow_up_s)))
             # While IRA talks (and for the room's echo just after) its own voice reaches the mic,
             # so only a much louder voice counts.
             echoing = speaking or now - self.mouth.last_spoke < 0.6
@@ -356,12 +357,12 @@ class Ears:
             logger.info("Ignored: IRA's own voice")
             self.set_state("idle")
             return
-        if is_stop(text) and self._is_owner(audio, allow_short=True):
+        if is_stop(text) and not self.interpreting and self._is_owner(audio, allow_short=True):
             self.mouth.stop()
             self.conversing = False
             self.set_state("idle")
             return
-        if not self._is_owner(audio):
+        if not self.interpreting and not self._is_owner(audio):
             self.set_state("idle")
             return
         self.conversing = True

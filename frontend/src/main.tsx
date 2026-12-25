@@ -645,12 +645,13 @@ function App() {
     setIsFaceScanning(false);
   }
  
-  async function speak(text: string): Promise<void> {
+  // isPrivate: what is on the owner's screen. Only the backend's offline voice may say it.
+  async function speak(text: string, isPrivate = false): Promise<void> {
     if (alwaysOnVoiceRef.current) {
       const spokenText = cleanTextForSpeech(text);
       if (!spokenText) return;
       try {
-        await voiceControl("/speak", { text: spokenText });
+        await voiceControl("/speak", { text: spokenText, private: isPrivate });
         // Wait until IRA has finished, so actions and follow-up speech come after the reply.
         const started = Date.now();
         await new Promise((resolve) => setTimeout(resolve, 300));
@@ -665,6 +666,7 @@ function App() {
         // fall back to the browser voice below
       }
     }
+    if (isPrivate) return; // it is shown in the window; a browser voice may be an online one
     return speakInBrowser(text);
   }
 
@@ -922,13 +924,13 @@ function App() {
       }
       await speak(response.text);
       if (response.action_token) {
-        const execution = await sendJsonToBackend<{ action_token: string }, { results?: string[] }>(
+        const execution = await sendJsonToBackend<{ action_token: string }, { results?: string[]; private?: boolean }>(
           "/execute", { action_token: response.action_token }, 150000
         );
         if (execution.results?.length) {
           replyRef.current = execution.results.join(" ").trim();
           addMessage("ira", replyRef.current);
-          await speak(replyRef.current);
+          await speak(replyRef.current, execution.private === true);
         }
       }
     } catch (error) {

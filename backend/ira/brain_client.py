@@ -66,6 +66,11 @@ class BrainClient:
             except Exception:
                 logger.debug("Brain status callback failed", exc_info=True)
 
+    def did(self, capability: str, args: dict[str, Any]) -> None:
+        """Something the owner asked for that was done here without the brain. Dropped when not connected."""
+        if self.link is not None:
+            self.link.did(capability, args)
+
     async def request(self, text: str) -> dict[str, Any]:
         if not self.token:
             self._set_status("offline")
@@ -240,6 +245,11 @@ class BrainClient:
             logger.warning("Ignoring malformed IRA-OS reply frame (remembered must be a list)")
             return None
         parsed = {"reply": frame["reply"], "actions": actions, "remembered": remembered}
+        # A translation names its voice, and interpreter mode asks to keep listening.
+        if isinstance(frame.get("voice"), str):
+            parsed["voice"] = frame["voice"]
+        if frame.get("listen") is True:
+            parsed["listen"] = True
         for key in ("dispatched", "confirmations"):
             value = frame.get(key)
             if isinstance(value, list):

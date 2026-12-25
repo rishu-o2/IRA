@@ -102,11 +102,14 @@ def test_server_listens_on_loopback_by_default():
 class FakeVoice:
     def __init__(self):
         self.spoken, self.wakes, self.stops, self.listening = [], 0, 0, True
+        self.private = []
         self.ears = self
         self.mouth = self
 
-    def say(self, text):
+    def say(self, text, private=False):
         self.spoken.append(text)
+        if private:
+            self.private.append(text)
 
     def wake(self):
         self.wakes += 1
@@ -172,3 +175,18 @@ def test_voice_levels_are_reported_fast(running, monkeypatch):
     status, _, body = call(port, "GET", "/voice/levels", headers={"X-IRA-Agent-Key": key})
     assert status == 200 and json.loads(body) == {"speak": 0.4, "mic": 0.1}
     assert call(port, "GET", "/voice/levels")[0] == 401
+
+
+def test_a_typed_screen_question_is_answered_in_the_offline_voice(running, monkeypatch):
+    port, key, fake = running
+    voice, headers = FakeVoice(), {"X-IRA-Agent-Key": key}
+    monkeypatch.setattr(agent_server.IRARequestHandler, "voice", voice)
+    fake.answer_confirmations = lambda confirmations: []
+    fake.execute_actions = lambda actions: ["Your bank page is open."]
+    for capability, private in (("read_screen", True), ("battery_status", False)):
+        fake.handle = lambda message, c=capability: AssistantResponse("Let me look.", actions=[{"device": "laptop", "capability": c, "args": {}}])
+        token = json.loads(call(port, "POST", "/command", headers, {"message": "x"})[2])["action_token"]
+        done = json.loads(call(port, "POST", "/execute", headers, {"action_token": token})[2])
+        assert done["private"] is private
+        call(port, "POST", "/speak", headers, {"text": done["results"][0], "private": done["private"]})
+    assert voice.private == ["Your bank page is open."] and len(voice.spoken) == 2

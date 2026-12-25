@@ -85,13 +85,38 @@ def is_echo(heard: str, said: list[str]) -> bool:
     return len(words) >= 2 and sum(w in spoken for w in words) >= 0.7 * len(words)
 
 
+# Scripts that name their language by themselves; the brain names the voice for the rest (French, Marathi).
+_SCRIPTS = [("஀", "௿", "ta-IN-PallaviNeural"), ("ఀ", "౿", "te-IN-ShrutiNeural"),
+            ("ঀ", "৿", "bn-IN-TanishaaNeural"), ("઀", "૿", "gu-IN-DhwaniNeural"),
+            ("ಀ", "೿", "kn-IN-SapnaNeural"), ("ഀ", "ൿ", "ml-IN-SobhanaNeural"),
+            ("぀", "ヿ", "ja-JP-NanamiNeural"), ("가", "힯", "ko-KR-SunHiNeural"),
+            ("Ѐ", "ӿ", "ru-RU-SvetlanaNeural")]
+_told: tuple[str, str] = ("", "")   # the translation being spoken and its voice
+
+
+def speak_as(text: str, voice: str) -> None:
+    """``text``, about to be said, is in another language: use ``voice`` for it."""
+    global _told
+    _told = (" ".join(text.split()), voice)
+
+
+def voice_for(text: str) -> str:
+    wanted = " ".join(text.split())
+    if _told[1] and wanted and wanted in _told[0]:
+        return _told[1]
+    for first, last, voice in _SCRIPTS:
+        if sum(first <= c <= last for c in wanted) * 2 > sum(c.isalpha() for c in wanted):
+            return voice
+    return (os.getenv("IRA_HINDI_VOICE", "hi-IN-SwaraNeural") if _DEVANAGARI.search(text)
+            else os.getenv("IRA_VOICE", "en-IN-NeerjaExpressiveNeural"))
+
+
 def edge_synth(text: str) -> tuple[np.ndarray, int]:
     """Text -> (mono float32 audio, sample rate) from an Edge neural voice. Needs internet."""
     import edge_tts
     from faster_whisper.audio import decode_audio
 
-    voice = (os.getenv("IRA_HINDI_VOICE", "hi-IN-SwaraNeural") if _DEVANAGARI.search(text)
-             else os.getenv("IRA_VOICE", "en-IN-NeerjaExpressiveNeural"))
+    voice = voice_for(text)
 
     async def grab() -> bytes:
         data = bytearray()
@@ -197,12 +222,13 @@ class Mouth:
         threading.Thread(target=self._synth_loop, daemon=True, name="ira-voice-synth").start()
         threading.Thread(target=self._play_loop, daemon=True, name="ira-voice-play").start()
 
-    def say(self, text: str) -> None:
-        """Queue a reply; it is spoken sentence by sentence."""
+    def say(self, text: str, private: bool = False) -> None:
+        """Queue a reply; it is spoken sentence by sentence. ``private``: with the offline voice, so the
+        words (what is on the owner's screen) don't go to the online voice service."""
         for sentence in chunk_reply(text, self.chunk_limit):
             with self._lock:
                 self._pending += 1
-            self._todo.put((self.gen, sentence))
+            self._todo.put((self.gen, sentence, private))
 
     def stop(self) -> None:
         """Stop speaking now and drop everything queued."""
@@ -240,12 +266,12 @@ class Mouth:
 
     def _synth_loop(self) -> None:
         while True:
-            gen, text = self._todo.get()
+            gen, text, private = self._todo.get()
             if gen != self.gen:
                 self._done()
                 continue
             audio = None
-            if not self.private:
+            if not self.private and not private:
                 try:
                     audio = self.synth(text)
                 except Exception as exc:
