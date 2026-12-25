@@ -44,6 +44,10 @@ class AssistantResponse:
     listen: bool = False   # interpreter mode: keep listening, whoever speaks
 
 
+# Requests done here that the brain counts to notice habits. Never the screen, files or anything typed.
+COUNTED = {"open_app", "set_volume", "set_brightness"}
+
+
 class IRAAssistant:
     interpreting = False   # the last answer asked to keep translating what is heard
 
@@ -73,6 +77,9 @@ class IRAAssistant:
         # In interpreter mode "what's the time?" is something to translate, not a question to IRA.
         instant = None if self.interpreting else instant_reply(message, self.brain_client.device_id)
         if instant is not None:
+            for action in instant.actions:
+                if action["capability"] in COUNTED:
+                    self.brain_client.did(action["capability"], action["args"])
             return instant
         started = time.perf_counter()
         try:

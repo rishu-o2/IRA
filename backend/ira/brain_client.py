@@ -66,6 +66,11 @@ class BrainClient:
             except Exception:
                 logger.debug("Brain status callback failed", exc_info=True)
 
+    def did(self, capability: str, args: dict[str, Any]) -> None:
+        """Something the owner asked for that was done here without the brain. Dropped when not connected."""
+        if self.link is not None:
+            self.link.did(capability, args)
+
     async def request(self, text: str) -> dict[str, Any]:
         if not self.token:
             self._set_status("offline")
